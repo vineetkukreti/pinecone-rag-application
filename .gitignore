@@ -1,0 +1,36 @@
+# Env / secrets
+.env
+.env.*
+!.env.example
+# Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+# Logs
+*.log
+logs/
+# Tests
+test-results/
+playwright-report/
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Local agent settings
+.claude/
+
+# Vector store / local data
+storage/
+data/*.db
+data/*.db-*
+uploads/*
+!uploads/.gitkeep
+.agent/
+CLAUDE.md

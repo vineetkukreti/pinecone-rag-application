@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AI-powered RAG Chatbot — Upload documents and chat with their content using Pinecone and OpenAI.">
+    <title>📎 RAG Chatbot — Pinecone & OpenAI</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+    <!-- ─── Header ─────────────────────────────────────────── -->
+    <header id="app-header">
+        <div class="header-left">
+            <span class="logo-icon">📎</span>
+            <h1>RAG Chatbot</h1>
+            <span class="header-badge">Pinecone + OpenAI</span>
+        </div>
+        <div class="header-right">
+            <div class="connection-status" id="connection-status">
+                <span class="status-dot"></span>
+                <span class="status-text">Connecting...</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- ─── Main Content ───────────────────────────────────── -->
+    <main id="app-main">
+        <!-- Left Sidebar: Document Panel -->
+        <aside id="document-panel">
+            <div class="panel-header">
+                <h2>📁 Documents</h2>
+                <span class="doc-count" id="doc-count">0 files</span>
+            </div>
+
+            <!-- Upload Area -->
+            <div class="upload-area" id="upload-area">
+                <div class="upload-content">
+                    <div class="upload-icon">⬆️</div>
+                    <p class="upload-text">Drag & drop files here</p>
+                    <p class="upload-subtext">or click to browse</p>
+                    <div class="upload-formats">PDF, TXT, DOCX, XLSX, CSV</div>
+                </div>
+                <input type="file" id="file-input" accept=".txt,.pdf,.docx,.xlsx,.csv" hidden>
+            </div>
+
+            <!-- Upload Progress -->
+            <div class="upload-progress" id="upload-progress" style="display: none;">
+                <div class="progress-info">
+                    <span class="progress-filename" id="progress-filename">Uploading...</span>
+                    <span class="progress-percent" id="progress-percent">0%</span>
+                </div>
+                <div class="progress-bar-track">
+                    <div class="progress-bar-fill" id="progress-bar-fill"></div>
+                </div>
+                <span class="progress-status" id="progress-status">Processing document...</span>
+            </div>
+
+            <!-- Document List -->
+            <div class="document-list" id="document-list">
+                <!-- Documents will be populated here by JavaScript -->
+            </div>
+        </aside>
+
+        <!-- Right Panel: Chat Area -->
+        <section id="chat-panel">
+            <!-- Chat Messages -->
+            <div class="chat-messages" id="chat-messages">
+                <!-- Welcome Message -->
+                <div class="chat-welcome" id="chat-welcome">
+                    <div class="welcome-icon">🧠</div>
+                    <h2>Welcome to RAG Chatbot</h2>
+                    <p>Upload your documents and ask me anything about their content.</p>
+                    <div class="welcome-features">
+                        <div class="feature-card">
+                            <span class="feature-icon">📄</span>
+                            <span class="feature-text">Upload PDFs, Word docs, Excel, CSV, and text files</span>
+                        </div>
+                        <div class="feature-card">
+                            <span class="feature-icon">🔍</span>
+                            <span class="feature-text">AI-powered semantic search across all documents</span>
+                        </div>
+                        <div class="feature-card">
+                            <span class="feature-icon">💡</span>
+                            <span class="feature-text">Get accurate answers with source references</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Chat Input -->
+            <div class="chat-input-container">
+                <form id="chat-form">
+                    <div class="chat-input-wrapper">
+                        <textarea
+                            id="chat-input"
+                            placeholder="Ask a question about your documents..."
+                            rows="1"
+                            maxlength="2000"
+                        ></textarea>
+                        <button type="submit" id="send-btn" class="send-button" disabled>
+                            <span class="send-icon">▶</span>
+                        </button>
+                    </div>
+                    <div class="chat-input-footer">
+                        <span class="char-count" id="char-count">0 / 2000</span>
+                    </div>
+                </form>
+            </div>
+        </section>
+    </main>
+
+    <!-- ─── Footer / Status Bar ────────────────────────────── -->
+    <footer id="app-footer">
+        <div class="footer-stats">
+            <span id="stat-documents">📁 0 documents</span>
+            <span class="footer-divider">•</span>
+            <span id="stat-chunks">🧩 0 chunks</span>
+            <span class="footer-divider">•</span>
+            <span id="stat-pinecone">🌲 Pinecone: checking...</span>
+        </div>
+        <div class="footer-brand">
+            Built with FastAPI + Pinecone + OpenAI
+        </div>
+    </footer>
+
+    <!-- ─── Delete Confirmation Modal ──────────────────────── -->
+    <div class="modal-overlay" id="delete-modal" style="display: none;">
+        <div class="modal-content">
+            <div class="modal-icon">⚠️</div>
+            <h3>Delete Document</h3>
+            <p id="delete-modal-text">Are you sure you want to delete this document? This will also remove all embeddings from the vector database.</p>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" id="delete-cancel-btn">Cancel</button>
+                <button class="btn btn-danger" id="delete-confirm-btn">Delete</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# FastAPI & Server
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.12
+
+# OpenAI
+openai==1.51.0
+
+# Pinecone
+pinecone-client==5.0.1
+
+# Database
+sqlalchemy==2.0.35
+aiosqlite==0.20.0
+
+# File Parsing
+PyPDF2==3.0.1
+python-docx==1.1.2
+openpyxl==3.1.5
+pandas==2.2.3
+
+# Environment
+python-dotenv==1.0.1
+
+# Reranker
+cohere==5.13.3
+
+# Utilities
+uuid7==0.1.0
