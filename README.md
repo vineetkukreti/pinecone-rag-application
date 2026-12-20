@@ -146,6 +146,37 @@ Interactive API docs available at [http://localhost:8000/docs](http://localhost:
 
 ---
 
+## 📊 Evaluation
+
+An offline evaluation harness lives in `rag_eval/`. It makes no API calls, so it runs in CI without keys. It chunks a small synthetic corpus (8 fictional cloud-provider docs, 20 labelled queries in `rag_eval/data/`) with the app's real `chunk_text`, then scores:
+
+- **Retrieval:** recall@k, precision@k, MRR and nDCG@k at document level.
+- **Generation:** faithfulness, answer relevancy and token F1 against a reference answer.
+- **No-context ablation:** an abstaining "model" that sees no context.
+
+```bash
+python -m rag_eval.harness                    # print the results table
+python -m rag_eval.harness --min-recall 0.85  # exit 1 if recall@k regresses
+python -m pytest -q                           # unit tests
+```
+
+Results (k=3, chunk_size=200, overlap=40; deterministic extractive generator):
+
+| config | recall@3 | precision@3 | mrr | ndcg@3 | faithfulness | answer_relevancy | answer_f1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bm25 | 0.950 | 0.350 | 0.917 | 0.925 | 1.000 | 0.490 | 0.650 |
+| tfidf | 0.950 | 0.350 | 0.917 | 0.925 | 1.000 | 0.490 | 0.650 |
+| hybrid_rrf | 0.950 | 0.350 | 0.917 | 0.925 | 1.000 | 0.490 | 0.650 |
+| no_context_ablation | 0.950 | 0.350 | 0.917 | 0.925 | 1.000 | 0.025 | 0.000 |
+
+How to read this table:
+- **Faithfulness on its own is misleading.** The no-context ablation scores a perfect 1.0 because an abstention makes no claims. Only relevancy and F1 show that it answers nothing. Always report the three metrics together. (The ablation row repeats hybrid retrieval scores; its generator just ignores them.)
+- **The dataset is small and easy.** On this corpus the three lexical retrievers perform identically. The table checks that the harness works and catches regressions. It is not a benchmark of the production Pinecone + Cohere stack.
+- **The generation metrics are lexical proxies** for RAGAS-style metrics (Es et al., 2023). They are deterministic and cheap, but they do not replace an LLM judge or human review.
+- **To evaluate the live pipeline**, write an adapter that implements `retrieve(query, k) -> list[chunk_id]` around `query_vectors` and `rerank`, and pass it to `rag_eval.harness.evaluate`. The adapter needs your own API keys.
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Purpose |

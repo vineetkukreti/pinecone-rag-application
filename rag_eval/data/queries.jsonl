@@ -1,0 +1,20 @@
+{"qid": "q01", "question": "When are invoices generated?", "relevant_doc_ids": ["billing"], "reference_answer": "Invoices are generated on the first day of each calendar month."}
+{"qid": "q02", "question": "How long do I have to pay an invoice?", "relevant_doc_ids": ["billing"], "reference_answer": "Payment is due within 30 days of the invoice date."}
+{"qid": "q03", "question": "What discount do annual plans get?", "relevant_doc_ids": ["billing"], "reference_answer": "The annual plan receives a 15 percent discount compared to monthly billing."}
+{"qid": "q04", "question": "Which cipher protects stored data?", "relevant_doc_ids": ["security"], "reference_answer": "Data at rest is encrypted with AES-256."}
+{"qid": "q05", "question": "How often are encryption keys rotated?", "relevant_doc_ids": ["security"], "reference_answer": "Encryption keys are rotated every 90 days."}
+{"qid": "q06", "question": "Is MFA required for admins?", "relevant_doc_ids": ["security"], "reference_answer": "Multi-factor authentication is mandatory for all administrator accounts."}
+{"qid": "q07", "question": "What is the largest object I can store?", "relevant_doc_ids": ["storage"], "reference_answer": "The maximum size of a single object is 5 terabytes."}
+{"qid": "q08", "question": "How long does it take to restore something from archive?", "relevant_doc_ids": ["storage"], "reference_answer": "Retrieval from the archive tier takes between 1 and 12 hours."}
+{"qid": "q09", "question": "How much cheaper are spot instances?", "relevant_doc_ids": ["compute"], "reference_answer": "Spot instances cost up to 70 percent less but can be reclaimed with a two minute warning."}
+{"qid": "q10", "question": "Can I change instance size while it is running?", "relevant_doc_ids": ["compute"], "reference_answer": "Instances can be resized only while stopped."}
+{"qid": "q11", "question": "What is the default vCPU quota per region?", "relevant_doc_ids": ["compute"], "reference_answer": "Each account has a default quota of 64 virtual CPUs per region."}
+{"qid": "q12", "question": "Which plan gives me a technical account manager?", "relevant_doc_ids": ["support"], "reference_answer": "The Enterprise plan adds a named technical account manager."}
+{"qid": "q13", "question": "Can I call support by phone?", "relevant_doc_ids": ["support"], "reference_answer": "Phone support is available on the Enterprise plan only."}
+{"qid": "q14", "question": "How many subnets can a network have?", "relevant_doc_ids": ["networking"], "reference_answer": "Each virtual network supports up to 200 subnets."}
+{"qid": "q15", "question": "Do idle static IPs cost money?", "relevant_doc_ids": ["networking"], "reference_answer": "Static public IP addresses are billed hourly when idle."}
+{"qid": "q16", "question": "How long are database backups kept?", "relevant_doc_ids": ["databases"], "reference_answer": "Automated backups are kept for 35 days."}
+{"qid": "q17", "question": "Who is responsible for major version upgrades of the database?", "relevant_doc_ids": ["databases"], "reference_answer": "Major version upgrades must be scheduled by the customer."}
+{"qid": "q18", "question": "What uptime is guaranteed for compute?", "relevant_doc_ids": ["sla", "compute"], "reference_answer": "Compute and storage carry a 99.95 percent monthly uptime commitment."}
+{"qid": "q19", "question": "How much credit do I get if availability drops under 99 percent?", "relevant_doc_ids": ["sla"], "reference_answer": "Service credits rise to 25 percent below 99.0 percent."}
+{"qid": "q20", "question": "How are keys and backups protected and retained?", "relevant_doc_ids": ["security", "databases"], "reference_answer": "Keys are rotated every 90 days in a hardware security module, and backups are kept for 35 days."}

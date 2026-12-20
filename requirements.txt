@@ -27,3 +27,6 @@ cohere==5.13.3
 
 # Utilities
 uuid7==0.1.0
+
+# dev / eval
+pytest>=8.0
