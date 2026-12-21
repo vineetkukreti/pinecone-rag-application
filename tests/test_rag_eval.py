@@ -73,3 +73,30 @@ def test_cli_gate_fails_when_threshold_unmet(capsys):
     assert main(["--min-recall", "0.9"]) == 0
     assert main(["--k", "1", "--min-recall", "1.01"]) == 1
     assert "| BM25" in capsys.readouterr().out
+
+
+def test_tfidf_cosine_ranks_matching_chunk_first():
+    from rag_eval.retrievers import TfidfCosineRetriever
+
+    r = TfidfCosineRetriever({"a#0": "the zorblat reactor runs hot", "b#0": "quiet harbour town"})
+    assert r("zorblat reactor", 2)[0][0] == "a#0"
+    assert r("unrelated qqqq", 2) == []
+
+
+def test_rrf_hybrid_fuses_rankings():
+    from rag_eval.retrievers import RRFHybridRetriever
+
+    r1 = lambda q, k: [("x", "X"), ("y", "Y")][:k]
+    r2 = lambda q, k: [("y", "Y"), ("z", "Z")][:k]
+    out = RRFHybridRetriever([r1, r2], rrf_k=60)("q", 3)
+    # y appears in both lists, so it outranks single-list hits.
+    assert [c for c, _ in out] == ["y", "x", "z"]
+
+
+def test_sweep_includes_all_strategies(capsys):
+    from rag_eval.run import main
+
+    assert main(["--k", "3", "--min-recall", "0.9"]) == 0
+    out = capsys.readouterr().out
+    for name in ("BM25", "TF-IDF cosine", "Hybrid RRF", "No-context"):
+        assert name in out
