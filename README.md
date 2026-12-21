@@ -177,6 +177,10 @@ How to read these results:
 - The no-context run abstains, so it scores perfect faithfulness and zero accuracy. Always report faithfulness alongside accuracy and recall.
 - Faithfulness here is a lexical proxy, not an LLM judge. It is strict on numbers, and a test (`tests/test_rag_eval.py`) checks that it catches a one-digit "plausible but wrong" change.
 
+### Production pipeline tests (`tests/test_chat_service.py`)
+
+The real `chat_service` path (embed, Pinecone query, score threshold, Cohere rerank, GPT, SSE streaming) is tested offline. The OpenAI, Pinecone and Cohere SDKs are replaced with stubs, so no paid API is called. The tests check that the context follows the rerank order, that low-score matches never reach the reranker or the LLM, the event order of the SSE stream (`sources`, `token`..., `done`/`error`), and how errors are wrapped. They also check that the score shown for each source is the reranker's score. Before this change it showed the pre-rerank cosine score, which could disagree with the displayed order.
+
 ### Hard corpus (`--corpus hard`)
 
 The easy corpus cannot rank strategies, so a harder variant is included. Each gold document gets a near-duplicate distractor ("Annex Point, a separate settlement near <city>") that names the city just as often but gives plausible wrong figures (+113 years, +4321 people). The questions are paraphrased ("When did X come into existence?", "How many residents live in X?"), so the only word they share with the answer sentence is the city name.
