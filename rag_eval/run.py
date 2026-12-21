@@ -13,7 +13,15 @@ from dataclasses import dataclass
 
 from rag_eval import metrics
 from rag_eval.corpus import build_corpus
-from rag_eval.retrievers import BM25Retriever, Reader, Retriever, extractive_reader, no_context_retriever
+from rag_eval.retrievers import (
+    BM25Retriever,
+    Reader,
+    Retriever,
+    RRFHybridRetriever,
+    TfidfCosineRetriever,
+    extractive_reader,
+    no_context_retriever,
+)
 
 
 @dataclass
@@ -80,8 +88,11 @@ def main(argv: list[str] | None = None) -> int:
 
     docs, queries = build_corpus()
     chunks = chunk_corpus(docs, a.chunk_size, a.overlap)
+    bm25, dense = BM25Retriever(chunks), TfidfCosineRetriever(chunks)
     reports = [
-        evaluate("BM25 + extractive reader", BM25Retriever(chunks), extractive_reader, queries, a.k),
+        evaluate("BM25 + extractive reader", bm25, extractive_reader, queries, a.k),
+        evaluate("TF-IDF cosine (dense stand-in)", dense, extractive_reader, queries, a.k),
+        evaluate("Hybrid RRF (BM25 + TF-IDF)", RRFHybridRetriever([bm25, dense]), extractive_reader, queries, a.k),
         evaluate("No-context ablation", no_context_retriever, extractive_reader, queries, a.k),
     ]
     print(f"{len(docs)} docs, {len(chunks)} chunks, {len(queries)} queries\n")

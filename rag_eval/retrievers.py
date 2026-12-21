@@ -73,3 +73,65 @@ def extractive_reader(question: str, contexts: list[str]) -> str:
 
 
 Reader = Callable[[str, list[str]], str]
+
+
+class TfidfCosineRetriever:
+    """Offline dense-retrieval stand-in: cosine over L2-normalised TF-IDF vectors
+    of word unigrams plus character 4-grams (Salton & Buckley, 1988).
+
+    It is not a learned embedding model. It exists so the strategy sweep can
+    compare a vector-similarity ranker against BM25 without paid APIs.
+    """
+
+    def __init__(self, chunks: dict[str, str], char_n: int = 4) -> None:
+        self.ids = list(chunks)
+        self.texts = chunks
+        self.char_n = char_n
+        feats = [self._features(chunks[i]) for i in self.ids]
+        df: Counter[str] = Counter()
+        for f in feats:
+            df.update(f.keys())
+        n = len(self.ids)
+        self.idf = {t: math.log((1 + n) / (1 + d)) + 1 for t, d in df.items()}
+        self.vecs = [self._vector(f) for f in feats]
+
+    def _features(self, text: str) -> Counter[str]:
+        toks = tokenize(text)
+        feats: Counter[str] = Counter(f"w:{t}" for t in toks)
+        for t in toks:
+            padded = f"#{t}#"
+            for i in range(max(len(padded) - self.char_n + 1, 1)):
+                feats[f"c:{padded[i:i + self.char_n]}"] += 1
+        return feats
+
+    def _vector(self, feats: Counter[str]) -> dict[str, float]:
+        v = {t: c * self.idf.get(t, 0.0) for t, c in feats.items() if t in self.idf}
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {t: x / norm for t, x in v.items()}
+
+    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+        q = self._vector(self._features(query))
+        scores = [(sum(w * v.get(t, 0.0) for t, w in q.items()), i) for i, v in enumerate(self.vecs)]
+        scores.sort(key=lambda x: (-x[0], x[1]))
+        return [(self.ids[i], self.texts[self.ids[i]]) for s, i in scores[:k] if s > 0]
+
+
+class RRFHybridRetriever:
+    """Hybrid retrieval via Reciprocal Rank Fusion (Cormack, Clarke & Buettcher,
+    SIGIR 2009): score(d) = sum_r 1 / (rrf_k + rank_r(d)), with rank starting at 1.
+    """
+
+    def __init__(self, retrievers: list[Retriever], rrf_k: int = 60, depth: int = 20) -> None:
+        self.retrievers, self.rrf_k, self.depth = retrievers, rrf_k, depth
+
+    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+        scores: dict[str, float] = {}
+        texts: dict[str, str] = {}
+        order: dict[str, int] = {}
+        for r in self.retrievers:
+            for rank, (cid, text) in enumerate(r(query, max(self.depth, k)), start=1):
+                scores[cid] = scores.get(cid, 0.0) + 1.0 / (self.rrf_k + rank)
+                texts[cid] = text
+                order.setdefault(cid, len(order))
+        ranked = sorted(scores, key=lambda c: (-scores[c], order[c]))
+        return [(c, texts[c]) for c in ranked[:k]]
