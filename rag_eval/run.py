@@ -30,6 +30,7 @@ class Report:
     recall_at_k: float
     mrr: float
     context_precision: float
+    evidence_recall: float
     faithfulness: float
     answer_accuracy: float
 
@@ -49,7 +50,7 @@ def chunk_corpus(docs: dict[str, str], chunk_size: int, overlap: int) -> dict[st
 
 
 def evaluate(name: str, retriever: Retriever, reader: Reader, queries, k: int) -> Report:
-    r = rr = cp = f = acc = 0.0
+    r = rr = cp = ev = f = acc = 0.0
     for q in queries:
         hits = retriever(q.question, k)
         doc_ids = [cid.split("#")[0] for cid, _ in hits]
@@ -58,22 +59,24 @@ def evaluate(name: str, retriever: Retriever, reader: Reader, queries, k: int) -
         rr += metrics.reciprocal_rank(doc_ids, rel)
         cp += metrics.context_precision_at_k(doc_ids, rel, k)
         contexts = [t for _, t in hits]
+        ev += metrics.evidence_hit_at_k(doc_ids, contexts, q.gold_doc_id, q.answer, k)
         answer = reader(q.question, contexts)
         f += metrics.faithfulness(answer, contexts)
         acc += metrics.answer_correct(answer, q.answer)
     n = len(queries)
-    return Report(name, r / n, rr / n, cp / n, f / n, acc / n)
+    return Report(name, r / n, rr / n, cp / n, ev / n, f / n, acc / n)
 
 
 def to_markdown(reports: list[Report], k: int) -> str:
     lines = [
-        f"| Config | Recall@{k} | MRR | Context precision@{k} | Faithfulness | Answer accuracy |",
-        "|---|---|---|---|---|---|",
+        f"| Config | Recall@{k} | MRR | Context precision@{k} | Evidence recall@{k} "
+        "| Faithfulness | Answer accuracy |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         lines.append(
             f"| {r.name} | {r.recall_at_k:.3f} | {r.mrr:.3f} | {r.context_precision:.3f} "
-            f"| {r.faithfulness:.3f} | {r.answer_accuracy:.3f} |"
+            f"| {r.evidence_recall:.3f} | {r.faithfulness:.3f} | {r.answer_accuracy:.3f} |"
         )
     return "\n".join(lines)
 

@@ -134,3 +134,24 @@ def test_hard_corpus_separates_strategies_and_exposes_faithful_but_wrong():
 def test_cli_hard_corpus_flag(capsys):
     assert main(["--corpus", "hard", "--k", "1", "--min-recall", "0.99"]) == 1
     assert "100 docs, 240 chunks" in capsys.readouterr().out
+
+
+def test_evidence_hit_requires_answer_bearing_gold_chunk():
+    from rag_eval.metrics import evidence_hit_at_k
+
+    ids, ctx = ["d1", "d1", "d2"], ["d1 intro text", "founded in 1820", "1820 too"]
+    assert evidence_hit_at_k(ids, ctx, "d1", "1820", 1) == 0.0  # gold doc, wrong chunk
+    assert evidence_hit_at_k(ids, ctx, "d1", "1820", 2) == 1.0
+    assert evidence_hit_at_k(["d2"], ["1820 too"], "d1", "1820", 1) == 0.0  # distractor
+
+
+def test_evidence_recall_exposes_doc_level_recall_overcount():
+    from rag_eval.run import chunk_corpus, evaluate
+    from rag_eval.corpus import build_corpus
+    from rag_eval.retrievers import BM25Retriever, extractive_reader
+
+    docs, queries = build_corpus()
+    rep = evaluate("bm25", BM25Retriever(chunk_corpus(docs, 120, 20)), extractive_reader, queries, 1)
+    assert rep.recall_at_k == 1.0
+    assert rep.evidence_recall < rep.recall_at_k
+    assert rep.answer_accuracy <= rep.evidence_recall + 1e-9
