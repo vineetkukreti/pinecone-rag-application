@@ -41,6 +41,22 @@ def context_precision_at_k(retrieved: list[str], relevant: set[str], k: int) -> 
     return sum(1 for r in top if r in relevant) / len(top)
 
 
+def answer_chunk_hit_at_k(
+    hits: list[tuple[str, str]], gold_doc_id: str, gold_answer: str, k: int
+) -> float:
+    """Chunk-level relevance: 1.0 if a top-k chunk is from the gold document
+    *and* contains the gold answer token, else 0.0.
+
+    Document-level recall counts any chunk of the gold document as a hit, even
+    one that cannot answer the question. Labelling relevance by answer-bearing
+    chunk (derived exactly from the fact table, no judge) closes that gap.
+    """
+    for cid, text in hits[:k]:
+        if cid.split("#")[0] == gold_doc_id and gold_answer.lower() in tokenize(text):
+            return 1.0
+    return 0.0
+
+
 def faithfulness(answer: str, contexts: list[str]) -> float:
     """Lexical faithfulness proxy: share of answer sentences fully supported.
 

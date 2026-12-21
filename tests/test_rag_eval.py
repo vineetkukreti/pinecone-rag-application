@@ -134,3 +134,29 @@ def test_hard_corpus_separates_strategies_and_exposes_faithful_but_wrong():
 def test_cli_hard_corpus_flag(capsys):
     assert main(["--corpus", "hard", "--k", "1", "--min-recall", "0.99"]) == 1
     assert "100 docs, 240 chunks" in capsys.readouterr().out
+
+
+def test_answer_chunk_hit_requires_gold_doc_and_answer_token():
+    hits = [("doc-a#0", "Vel founded in 1200."), ("doc-a#1", "Population is 5000."),
+            ("doc-b#1", "Population is 5000.")]
+    # gold doc, but top-1 chunk lacks the answer
+    assert metrics.answer_chunk_hit_at_k(hits, "doc-a", "5000", 1) == 0.0
+    assert metrics.answer_chunk_hit_at_k(hits, "doc-a", "5000", 2) == 1.0
+    # answer token in a non-gold doc does not count
+    assert metrics.answer_chunk_hit_at_k(hits[2:], "doc-a", "5000", 3) == 0.0
+    # token-exact: "500" must not match "5000"
+    assert metrics.answer_chunk_hit_at_k(hits, "doc-a", "500", 3) == 0.0
+
+
+def test_answer_chunk_recall_exposes_wrong_chunk_of_gold_doc():
+    from rag_eval.corpus import build_hard_corpus
+    docs, queries = build_hard_corpus()
+    bm25 = BM25Retriever(chunk_corpus(docs, 120, 20))
+    rep = evaluate("bm25", bm25, extractive_reader, queries, 1)
+    # Document recall overstates: the gold doc is retrieved but often its wrong chunk.
+    assert rep.recall_at_k == pytest.approx(0.9)
+    assert rep.answer_chunk_recall == pytest.approx(0.4)
+    # The extractive reader cannot be right without the answer-bearing chunk.
+    assert rep.answer_accuracy <= rep.answer_chunk_recall
+    rep3 = evaluate("bm25", bm25, extractive_reader, queries, 3)
+    assert rep3.answer_chunk_recall == pytest.approx(0.6)
