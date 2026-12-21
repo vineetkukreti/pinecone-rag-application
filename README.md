@@ -177,6 +177,21 @@ How to read these results:
 - The no-context run abstains, so it scores perfect faithfulness and zero accuracy. Always report faithfulness alongside accuracy and recall.
 - Faithfulness here is a lexical proxy, not an LLM judge. It is strict on numbers, and a test (`tests/test_rag_eval.py`) checks that it catches a one-digit "plausible but wrong" change.
 
+### Faithfulness stress test (`python -m rag_eval.perturb`)
+
+Correct answers are altered in controlled ways ("plausible but wrong", cf. LIT-RAGBench, arXiv:2603.06198) and scored with the faithfulness proxy. "Flagged" means faithfulness < 1.0. 50 cases per row:
+
+| Perturbation | Flagged by faithfulness proxy |
+|---|---|
+| faithful_control (false-positive rate) | 0.000 |
+| digit_change | 1.000 |
+| entity_swap_out_of_context | 1.000 |
+| negation | 1.000 |
+| attribute_swap_same_doc (population stated as founding year) | 0.000 |
+| cross_doc_value_swap (another city's year, both docs retrieved) | 0.000 |
+
+The proxy checks which tokens appear, not how they relate to each other. If every token in a wrong claim appears somewhere in the context, the proxy misses it. Multi-document contexts make this more likely. A claim-level check (an NLI model or an LLM judge, mocked in tests) is the next step, and this suite is its regression benchmark.
+
 ### Hard corpus (`--corpus hard`)
 
 The easy corpus cannot rank strategies, so a harder variant is included. Each gold document gets a near-duplicate distractor ("Annex Point, a separate settlement near <city>") that names the city just as often but gives plausible wrong figures (+113 years, +4321 people). The questions are paraphrased ("When did X come into existence?", "How many residents live in X?"), so the only word they share with the answer sentence is the city name.
