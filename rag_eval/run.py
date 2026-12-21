@@ -1,6 +1,6 @@
 """Run the offline RAG evaluation and print a markdown results table.
 
-Usage:  python -m rag_eval.run [--k 3] [--chunk-size 120] [--min-recall 0.9]
+Usage:  python -m rag_eval.run [--corpus easy|hard] [--k 3] [--chunk-size 120] [--min-recall 0.9]
 Exits non-zero if recall@k falls below ``--min-recall`` (for CI gating).
 """
 
@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass
 
 from rag_eval import metrics
-from rag_eval.corpus import build_corpus
+from rag_eval.corpus import build_corpus, build_hard_corpus
 from rag_eval.retrievers import (
     BM25Retriever,
     Reader,
@@ -84,9 +84,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--chunk-size", type=int, default=120)
     p.add_argument("--overlap", type=int, default=20)
     p.add_argument("--min-recall", type=float, default=0.0)
+    p.add_argument("--corpus", choices=["easy", "hard"], default="easy",
+                   help="hard = paraphrased questions + near-duplicate distractor docs")
     a = p.parse_args(argv)
 
-    docs, queries = build_corpus()
+    docs, queries = (build_hard_corpus if a.corpus == "hard" else build_corpus)()
     chunks = chunk_corpus(docs, a.chunk_size, a.overlap)
     bm25, dense = BM25Retriever(chunks), TfidfCosineRetriever(chunks)
     reports = [

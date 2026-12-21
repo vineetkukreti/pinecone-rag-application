@@ -177,6 +177,27 @@ How to read these results:
 - The no-context run abstains, so it scores perfect faithfulness and zero accuracy. Always report faithfulness alongside accuracy and recall.
 - Faithfulness here is a lexical proxy, not an LLM judge. It is strict on numbers, and a test (`tests/test_rag_eval.py`) checks that it catches a one-digit "plausible but wrong" change.
 
+### Hard corpus (`--corpus hard`)
+
+The easy corpus cannot rank strategies, so a harder variant is included. Each gold document gets a near-duplicate distractor ("Annex Point, a separate settlement near <city>") that names the city just as often but gives plausible wrong figures (+113 years, +4321 people). The questions are paraphrased ("When did X come into existence?", "How many residents live in X?"), so the only word they share with the answer sentence is the city name.
+
+`python -m rag_eval.run --corpus hard --k 1` (chunk size 120, overlap 20):
+
+| Config | Recall@1 | MRR | Context precision@1 | Faithfulness | Answer accuracy |
+|---|---|---|---|---|---|
+| BM25 + extractive reader | 0.900 | 0.900 | 0.900 | 1.000 | 0.400 |
+| TF-IDF cosine (dense stand-in) | 0.820 | 0.820 | 0.820 | 1.000 | 0.400 |
+| Hybrid RRF (BM25 + TF-IDF) | 0.900 | 0.900 | 0.900 | 1.000 | 0.400 |
+| No-context ablation | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
+
+At k=3 the MRR is 0.950 for BM25 and hybrid and 0.910 for TF-IDF, and recall@3 is 1.000 for all three.
+
+How to read these results:
+- The strategies now separate. On name-only lexical matching, TF-IDF cosine is fooled by the distractor more often than BM25 is. RRF fusion recovers BM25's ranking. It does not improve on it.
+- Faithfulness stays at 1.000 while accuracy falls to 0.400. The reader quotes the context faithfully, but that context is the wrong sentence or the distractor. This is the plausible-but-wrong failure: a faithfulness score alone would hide it.
+- The accuracy limit is mostly the reader, not retrieval. With paraphrased questions, a lexical reader cannot tell which sentence answers them. An LLM reader is the intended fix. It needs to be benchmarked with a mocked or recorded client.
+- This corpus is still synthetic and small. These figures do not predict production performance.
+
 ---
 
 ## ⚙️ Configuration

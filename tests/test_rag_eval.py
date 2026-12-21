@@ -100,3 +100,37 @@ def test_sweep_includes_all_strategies(capsys):
     out = capsys.readouterr().out
     for name in ("BM25", "TF-IDF cosine", "Hybrid RRF", "No-context"):
         assert name in out
+
+
+def test_hard_corpus_structure():
+    from rag_eval.corpus import build_hard_corpus, distractor_id
+    from rag_eval.metrics import content_tokens
+
+    docs, queries = build_hard_corpus()
+    assert build_hard_corpus() == (docs, queries)
+    assert len(docs) == 100 and len(queries) == 100
+    for f in build_facts():
+        d = docs[distractor_id(f)]
+        assert str(f.founded) not in d and str(f.population) not in d
+    for q in queries:
+        assert q.answer in docs[q.gold_doc_id]
+        # Paraphrased: the question must not reuse the fact keyword.
+        assert not content_tokens(q.question) & {"founded", "population"}
+
+
+def test_hard_corpus_separates_strategies_and_exposes_faithful_but_wrong():
+    from rag_eval.corpus import build_hard_corpus
+    from rag_eval.retrievers import TfidfCosineRetriever
+
+    docs, queries = build_hard_corpus()
+    chunks = chunk_corpus(docs, 120, 20)
+    bm25 = evaluate("bm25", BM25Retriever(chunks), extractive_reader, queries, 1)
+    tfidf = evaluate("tfidf", TfidfCosineRetriever(chunks), extractive_reader, queries, 1)
+    assert bm25.recall_at_k < 1.0 and bm25.recall_at_k != tfidf.recall_at_k
+    # The reader quotes context it was given, so the answers are faithful but often wrong.
+    assert bm25.faithfulness == 1.0 and bm25.answer_accuracy < 0.6
+
+
+def test_cli_hard_corpus_flag(capsys):
+    assert main(["--corpus", "hard", "--k", "1", "--min-recall", "0.99"]) == 1
+    assert "100 docs, 240 chunks" in capsys.readouterr().out
