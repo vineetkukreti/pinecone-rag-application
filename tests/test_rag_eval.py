@@ -1,0 +1,75 @@
+import pytest
+
+from rag_eval import metrics
+from rag_eval.corpus import build_corpus, build_facts
+from rag_eval.retrievers import BM25Retriever, extractive_reader, no_context_retriever
+from rag_eval.run import chunk_corpus, evaluate, main
+
+
+def test_recall_mrr_precision():
+    ret = ["a", "b", "c"]
+    assert metrics.recall_at_k(ret, {"b", "z"}, 2) == 0.5
+    assert metrics.recall_at_k(ret, {"c"}, 2) == 0.0
+    assert metrics.reciprocal_rank(ret, {"c"}) == pytest.approx(1 / 3)
+    assert metrics.reciprocal_rank(ret, {"z"}) == 0.0
+    assert metrics.context_precision_at_k(ret, {"a", "c"}, 3) == pytest.approx(2 / 3)
+    assert metrics.context_precision_at_k([], {"a"}, 3) == 0.0
+    with pytest.raises(ValueError):
+        metrics.recall_at_k(ret, set(), 1)
+
+
+def test_faithfulness_catches_plausible_but_wrong_number():
+    ctx = ["The population of Velora is 10000. It exports turbines."]
+    assert metrics.faithfulness("The population of Velora is 10000.", ctx) == 1.0
+    # Subtly altered fact (LIT-RAGBench-style): one digit changed.
+    assert metrics.faithfulness("The population of Velora is 10001.", ctx) == 0.0
+    assert metrics.faithfulness(
+        "The population of Velora is 10000. It exports lenses.", ctx
+    ) == 0.5
+
+
+def test_faithfulness_empty_answer_is_vacuously_faithful():
+    assert metrics.faithfulness("", []) == 1.0
+
+
+def test_answer_correct_is_token_exact():
+    assert metrics.answer_correct("Founded in 1237.", "1237")
+    assert not metrics.answer_correct("Founded in 12370.", "1237")
+
+
+def test_corpus_is_deterministic_and_unique():
+    docs, queries = build_corpus()
+    assert build_corpus() == (docs, queries)
+    assert len(docs) == 50 and len(queries) == 100
+    for q in queries:
+        assert q.answer in docs[q.gold_doc_id]
+    with pytest.raises(ValueError):
+        build_facts(51)
+
+
+def test_bm25_ranks_gold_doc_first():
+    r = BM25Retriever({"x": "apples and pears", "y": "turbines from Velora"})
+    assert r("Velora turbines", 2)[0][0] == "y"
+    assert r("nothing matches", 2) == []
+
+
+def test_reader_abstains_without_context():
+    assert extractive_reader("What is it?", []) == ""
+
+
+def test_end_to_end_and_no_context_ablation():
+    docs, queries = build_corpus(10)
+    chunks = chunk_corpus(docs, 120, 20)
+    full = evaluate("bm25", BM25Retriever(chunks), extractive_reader, queries, 3)
+    ablation = evaluate("none", no_context_retriever, extractive_reader, queries, 3)
+    assert full.recall_at_k == 1.0 and full.answer_accuracy == 1.0
+    assert ablation.answer_accuracy == 0.0
+    # Faithfulness alone cannot tell these apart: that is why it is reported
+    # next to accuracy and recall.
+    assert ablation.faithfulness == full.faithfulness == 1.0
+
+
+def test_cli_gate_fails_when_threshold_unmet(capsys):
+    assert main(["--min-recall", "0.9"]) == 0
+    assert main(["--k", "1", "--min-recall", "1.01"]) == 1
+    assert "| BM25" in capsys.readouterr().out
