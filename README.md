@@ -146,6 +146,35 @@ Interactive API docs available at [http://localhost:8000/docs](http://localhost:
 
 ---
 
+## 📊 Evaluation
+
+An offline, deterministic harness lives in `rag_eval/`. It needs no API keys and makes no network calls.
+
+- **Corpus**: 50 fictional documents rendered from a known fact table, with 100 questions that each have an exact answer and one gold document (the RIKER approach, arXiv:2601.08847). All entities are invented.
+- **Chunking**: uses the app's own `chunk_text`.
+- **Metrics**: recall@k, MRR, context precision@k, a lexical faithfulness proxy (every content token and number in an answer sentence must appear in the retrieved context), and exact-match answer accuracy.
+- **No-context ablation**: retrieval is turned off to show that faithfulness on its own can be misleading.
+
+```bash
+python -m rag_eval.run --k 3 --min-recall 0.9   # exits 1 if recall@3 < 0.9 (CI gate)
+python -m pytest -q
+```
+
+Results (BM25 baseline with an extractive reader, chunk size 120, overlap 20):
+
+| Config | Recall@3 | MRR | Context precision@3 | Faithfulness | Answer accuracy |
+|---|---|---|---|---|---|
+| BM25 + extractive reader | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
+| No-context ablation | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
+
+How to read these results:
+- The corpus is synthetic and easy, so these numbers check that the harness works. They do not measure how the production stack performs. The production stack is OpenAI embeddings, then Pinecone, then a Cohere reranker, then GPT-4o-mini. It needs paid APIs, so it is not run here. Any callable `(query, k) -> [(chunk_id, text)]` can be passed in as a retriever.
+- Context precision tops out at about 0.67. Each document is split into two chunks, and only one of them holds the answer.
+- The no-context run abstains, so it scores perfect faithfulness and zero accuracy. Always report faithfulness alongside accuracy and recall.
+- Faithfulness here is a lexical proxy, not an LLM judge. It is strict on numbers, and a test (`tests/test_rag_eval.py`) checks that it catches a one-digit "plausible but wrong" change.
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Purpose |
