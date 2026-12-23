@@ -183,7 +183,14 @@ def process_query_stream(question: str) -> Generator[str, None, None]:
     """
     logger.info(f"Processing streaming query: '{question[:100]}...'")
 
-    context, sources, matches = _retrieve_context(question)
+    # The HTTP 200 is already sent by the time this generator runs, so a
+    # retrieval failure can only reach the client as an SSE error event.
+    try:
+        context, sources, matches = _retrieve_context(question)
+    except Exception as e:
+        logger.exception("Retrieval failed during streaming query")
+        yield _sse_event({"type": "error", "message": str(e)})
+        return
 
     if not matches:
         yield _sse_event({

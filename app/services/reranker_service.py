@@ -3,17 +3,29 @@ Reranker service — re-scores retrieved chunks using Cohere's rerank API.
 
 Uses Cohere's rerank endpoint to compute query-document relevance scores
 that are more accurate than cosine similarity from bi-encoder embeddings.
+
+Reranking improves ordering but is not needed to answer a question, so it is
+optional: with no API key, no `cohere` package, or a failing API call, matches
+keep their vector-search order instead of failing the query.
 """
 
 import logging
-
-import cohere
+from functools import lru_cache
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-_client = cohere.Client(api_key=settings.cohere_api_key)
+
+@lru_cache(maxsize=1)
+def _get_client():
+    """Create the Cohere client on first use, so the app starts without it."""
+    import cohere
+
+    return cohere.Client(
+        api_key=settings.cohere_api_key,
+        timeout=settings.rerank_timeout_seconds,
+    )
 
 
 def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[dict]:
@@ -28,26 +40,34 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
 
     Returns:
         Reranked list of match dicts, trimmed to top_n, with 'rerank_score' added.
+        If reranking is unavailable, the first top_n matches in their original
+        order, without 'rerank_score'.
     """
     if not matches:
         return []
 
     top_n = top_n or settings.rerank_top_n
 
+    if not settings.cohere_api_key:
+        logger.info("COHERE_API_KEY is not set; keeping vector-search order")
+        return matches[:top_n]
+
     documents = [m["metadata"].get("chunk_text", "") for m in matches]
 
-    response = _client.rerank(
-        model=settings.rerank_model,
-        query=query,
-        documents=documents,
-        top_n=top_n,
-    )
-
-    reranked = []
-    for result in response.results:
-        match = matches[result.index]
-        match["rerank_score"] = result.relevance_score
-        reranked.append(match)
+    try:
+        response = _get_client().rerank(
+            model=settings.rerank_model,
+            query=query,
+            documents=documents,
+            top_n=top_n,
+        )
+        reranked = [
+            {**matches[result.index], "rerank_score": result.relevance_score}
+            for result in response.results
+        ]
+    except Exception:
+        logger.warning("Reranking failed; keeping vector-search order", exc_info=True)
+        return matches[:top_n]
 
     logger.info(
         f"Reranked {len(matches)} chunks -> top {len(reranked)} "

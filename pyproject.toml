@@ -15,6 +15,7 @@ dependencies = [
     "python-multipart==0.0.12",
     "openai>=1.57.0",
     "pinecone-client==5.0.1",
+    "cohere>=5.13.3,<6",
     "sqlalchemy==2.0.35",
     "aiosqlite==0.20.0",
     "PyPDF2==3.0.1",
