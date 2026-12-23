@@ -15,7 +15,7 @@ A production-grade **Retrieval-Augmented Generation (RAG)** chatbot built with *
 - **Intelligent text chunking**: Recursive character splitting with semantic boundary preservation
 - **Smart tabular data handling**: CSV/XLSX rows converted to natural language for meaningful embeddings
 - **Semantic search**: Pinecone vector similarity search with cosine distance
-- **Reranking**: Cohere reranker (`rerank-english-v3.0`) re-orders retrieved chunks
+- **Reranking**: Cohere reranker (`rerank-english-v3.0`) re-orders retrieved chunks; optional, falls back to vector-search order
 - **AI-powered responses**: GPT-4o-mini generates answers with source references
 - **Document management**: Upload, view, and delete documents (cascading to vector DB)
 - **Modern dark UI**: Glassmorphism design with animations and responsive layout
@@ -129,6 +129,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 | `GET` | `/api/documents/{id}` | Get document details |
 | `DELETE` | `/api/documents/{id}` | Delete document + vectors |
 | `POST` | `/api/chat/query` | Ask a question |
+| `POST` | `/api/chat/stream` | Ask a question, answer streamed as Server-Sent Events |
 | `GET` | `/api/health` | Health check |
 
 Interactive API docs available at [http://localhost:8000/docs](http://localhost:8000/docs)
@@ -200,6 +201,18 @@ How to read these results:
 
 ---
 
+## 🧪 Tests and failure behaviour
+
+`python -m pytest -q` covers the evaluation harness and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
+
+| Failure | Behaviour |
+|---|---|
+| `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. |
+| Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
+| No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no LLM call. |
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Purpose |
@@ -207,6 +220,6 @@ How to read these results:
 | `OPENAI_API_KEY` | Required. Embeddings and chat completions. |
 | `PINECONE_API_KEY` | Required. Pinecone vector index. |
 | `INDEX_NAME` | Pinecone index name (default `dev-rag-index`). |
-| `COHERE_API_KEY` | Cohere reranker (`rerank-english-v3.0`). |
+| `COHERE_API_KEY` | Optional. Cohere reranker (`rerank-english-v3.0`). Without it, the top 3 chunks in vector-search order are used. |
 
 See also `TECHNICAL_DOCS.md` and `docs/reranking-explainer.md`.

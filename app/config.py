@@ -44,6 +44,7 @@ class Settings:
     cohere_api_key: str = field(default_factory=lambda: os.getenv("COHERE_API_KEY", ""))
     rerank_model: str = "rerank-english-v3.0"
     rerank_top_n: int = 3  # keep top N after reranking
+    rerank_timeout_seconds: float = 10.0  # then fall back to vector order
 
     # Streaming
     stream_enabled: bool = True

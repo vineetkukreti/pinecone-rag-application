@@ -88,18 +88,19 @@ The `rerank()` function:
 def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[dict]:
     documents = [m["metadata"].get("chunk_text", "") for m in matches]
 
-    response = _client.rerank(
-        model=settings.rerank_model,
-        query=query,
-        documents=documents,
-        top_n=top_n,
-    )
-
-    reranked = []
-    for result in response.results:
-        match = matches[result.index]
-        match["rerank_score"] = result.relevance_score
-        reranked.append(match)
+    try:
+        response = _get_client().rerank(
+            model=settings.rerank_model,
+            query=query,
+            documents=documents,
+            top_n=top_n,
+        )
+        reranked = [
+            {**matches[result.index], "rerank_score": result.relevance_score}
+            for result in response.results
+        ]
+    except Exception:
+        return matches[:top_n]  # keep vector-search order
 
     return reranked
 ```
@@ -107,6 +108,10 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
 Each result from Cohere contains:
 - `result.index` — position in the original `documents` list
 - `result.relevance_score` — the cross-encoder's relevance score (0 to 1)
+
+### When Cohere Is Unavailable
+
+Reranking is optional. If `COHERE_API_KEY` is empty, the `cohere` package is missing, or the call fails or times out, `rerank()` returns the first `top_n` matches in vector-search order, without a `rerank_score`. Ordering may be worse, but the question is still answered.
 
 ### Integration Point (`app/services/chat_service.py`)
 
@@ -125,9 +130,10 @@ Both `process_query()` (blocking) and `process_query_stream()` (SSE) use this sh
 
 | Setting | Default | Env Var | Description |
 |---|---|---|---|
-| `cohere_api_key` | `""` | `COHERE_API_KEY` | Cohere API key for reranking |
+| `cohere_api_key` | `""` | `COHERE_API_KEY` | Cohere API key for reranking; reranking is skipped if empty |
 | `rerank_model` | `rerank-english-v3.0` | — | Cohere cross-encoder model |
 | `rerank_top_n` | `3` | — | Number of chunks to keep after reranking |
+| `rerank_timeout_seconds` | `10.0` | — | Time limit per Cohere request before falling back |
 | `top_k_results` | `10` | — | Initial candidates retrieved from Pinecone |
 | `score_threshold` | `0.1` | — | Minimum cosine similarity to pass to reranker |
 
