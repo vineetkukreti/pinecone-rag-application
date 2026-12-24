@@ -142,4 +142,5 @@ Both `process_query()` (blocking) and `process_query_stream()` (SSE) use this sh
 - **Increase `top_k_results`** if the reranker frequently discards all candidates — give it more to work with.
 - **Increase `rerank_top_n`** if answers feel incomplete — more context chunks means more information for the LLM, but also more noise and token cost.
 - **Lower `score_threshold`** if relevant documents are being filtered out before they reach the reranker.
+- **Do not rely on `score_threshold` alone to refuse unanswerable questions.** In the offline tests, similar-looking documents score as high as real evidence. See "Unanswerable questions and the score threshold" in the README.
 - **Switch to `rerank-multilingual-v3.0`** if your documents contain non-English text.

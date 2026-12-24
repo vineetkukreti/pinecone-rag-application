@@ -20,7 +20,25 @@ class Retriever(Protocol):
         """Return up to ``k`` (chunk_id, text) pairs, best first."""
 
 
-class BM25Retriever:
+ScoredHit = tuple[str, str, float]
+
+
+class ScoredRetriever:
+    """Base for retrievers that expose the score behind each hit.
+
+    Scores are only comparable within one retriever: BM25 is unbounded, cosine
+    is in [0, 1], and RRF depends on ranks alone.
+    """
+
+    def search(self, query: str, k: int) -> list[ScoredHit]:
+        """Return up to ``k`` (chunk_id, text, score) hits, best first."""
+        raise NotImplementedError
+
+    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+        return [(cid, text) for cid, text, _ in self.search(query, k)]
+
+
+class BM25Retriever(ScoredRetriever):
     """Okapi BM25 (Robertson & Zaragoza, 2009) over pre-chunked text."""
 
     def __init__(self, chunks: dict[str, str], k1: float = 1.5, b: float = 0.75) -> None:
@@ -36,7 +54,7 @@ class BM25Retriever:
         self.idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
         self.k1, self.b = k1, b
 
-    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+    def search(self, query: str, k: int) -> list[ScoredHit]:
         q = tokenize(query)
         scores = []
         for idx, tf in enumerate(self.tfs):
@@ -48,7 +66,7 @@ class BM25Retriever:
                     s += self.idf[t] * f * (self.k1 + 1) / norm
             scores.append((s, idx))
         scores.sort(key=lambda x: (-x[0], x[1]))
-        return [(self.ids[i], self.texts[self.ids[i]]) for s, i in scores[:k] if s > 0]
+        return [(self.ids[i], self.texts[self.ids[i]], s) for s, i in scores[:k] if s > 0]
 
 
 def no_context_retriever(query: str, k: int) -> list[tuple[str, str]]:
@@ -75,7 +93,7 @@ def extractive_reader(question: str, contexts: list[str]) -> str:
 Reader = Callable[[str, list[str]], str]
 
 
-class TfidfCosineRetriever:
+class TfidfCosineRetriever(ScoredRetriever):
     """Offline dense-retrieval stand-in: cosine over L2-normalised TF-IDF vectors
     of word unigrams plus character 4-grams (Salton & Buckley, 1988).
 
@@ -109,14 +127,14 @@ class TfidfCosineRetriever:
         norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
         return {t: x / norm for t, x in v.items()}
 
-    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+    def search(self, query: str, k: int) -> list[ScoredHit]:
         q = self._vector(self._features(query))
         scores = [(sum(w * v.get(t, 0.0) for t, w in q.items()), i) for i, v in enumerate(self.vecs)]
         scores.sort(key=lambda x: (-x[0], x[1]))
-        return [(self.ids[i], self.texts[self.ids[i]]) for s, i in scores[:k] if s > 0]
+        return [(self.ids[i], self.texts[self.ids[i]], s) for s, i in scores[:k] if s > 0]
 
 
-class RRFHybridRetriever:
+class RRFHybridRetriever(ScoredRetriever):
     """Hybrid retrieval via Reciprocal Rank Fusion (Cormack, Clarke & Buettcher,
     SIGIR 2009): score(d) = sum_r 1 / (rrf_k + rank_r(d)), with rank starting at 1.
     """
@@ -124,7 +142,7 @@ class RRFHybridRetriever:
     def __init__(self, retrievers: list[Retriever], rrf_k: int = 60, depth: int = 20) -> None:
         self.retrievers, self.rrf_k, self.depth = retrievers, rrf_k, depth
 
-    def __call__(self, query: str, k: int) -> list[tuple[str, str]]:
+    def search(self, query: str, k: int) -> list[ScoredHit]:
         scores: dict[str, float] = {}
         texts: dict[str, str] = {}
         order: dict[str, int] = {}
@@ -134,4 +152,4 @@ class RRFHybridRetriever:
                 texts[cid] = text
                 order.setdefault(cid, len(order))
         ranked = sorted(scores, key=lambda c: (-scores[c], order[c]))
-        return [(c, texts[c]) for c in ranked[:k]]
+        return [(c, texts[c], scores[c]) for c in ranked[:k]]
