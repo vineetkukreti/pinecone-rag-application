@@ -199,11 +199,55 @@ How to read these results:
 - The accuracy limit is mostly the reader, not retrieval. With paraphrased questions, a lexical reader cannot tell which sentence answers them. An LLM reader is the intended fix. It needs to be benchmarked with a mocked or recorded client.
 - This corpus is still synthetic and small. These figures do not predict production performance.
 
+### Unanswerable questions and the score threshold
+
+The app refuses to answer when no chunk scores at least `score_threshold`. This test asks whether such a gate can tell "the answer is not in the index" from "the answer is here". It deletes the gold documents of 20 of the 50 cities, keeps their questions, and checks that none of the deleted answers appears anywhere in the remaining text. Removing evidence and checking for leaks is the approach of [arXiv:2612.28091](https://arxiv.org/abs/2612.28091), which applied it to PubMedQA.
+
+There are two conditions: the city's "Annex Point" look-alike document stays in the index, or it is removed too.
+
+```bash
+python -m rag_eval.unanswerable                # summary table
+python -m rag_eval.unanswerable --curve tfidf  # threshold sweep
+```
+
+Hard corpus, k=3, mean over 10 random choices of removed cities. The threshold is tuned on half the cities, and every rate comes from the other half. AUROC is the chance that an answerable question's top score beats an unanswerable one's (0.5 = no signal).
+
+| Retriever | Look-alike | AUROC | False answers, no gate | False answers, tuned gate | False refusals, tuned gate |
+|---|---|---|---|---|---|
+| BM25 | removed | 1.000 | 0.000 | 0.000 | 0.000 |
+| TF-IDF cosine | removed | 1.000 | 0.000 | 0.000 | 0.000 |
+| Hybrid RRF | removed | 0.998 | 0.000 | 0.000 | 0.000 |
+| BM25 | kept | 0.386 | 1.000 | 0.615 | 0.100 |
+| TF-IDF cosine | kept | 0.768 | 1.000 | 0.280 | 0.017 |
+| Hybrid RRF | kept | 0.450 | 1.000 | 1.000 | 0.000 |
+
+Threshold sweep for TF-IDF cosine with look-alikes kept (all cities, 10 draws pooled):
+
+| Threshold | False answers | False refusals | Answer accuracy |
+|---|---|---|---|
+| 0 | 1.000 | 0.000 | 0.410 |
+| 0.1 | 1.000 | 0.000 | 0.410 |
+| 0.5 | 1.000 | 0.000 | 0.410 |
+| 0.6 | 0.772 | 0.000 | 0.410 |
+| 0.62 | 0.398 | 0.002 | 0.408 |
+| 0.64 | 0.230 | 0.110 | 0.317 |
+| 0.66 | 0.230 | 0.478 | 0.102 |
+| 0.7 | 0.230 | 0.825 | 0.000 |
+| 0.8 | 0.000 | 1.000 | 0.000 |
+
+How to read these results:
+- A score gate looks perfect until the index holds a similar document. With one look-alike per city, no tuned gate removes all the false answers. Test refusal with look-alikes present.
+- For BM25, unanswerable questions tend to score *higher* than answerable ones. Deleting the gold document makes the city's name rarer, which raises its IDF weight and so the look-alike's score.
+- Fused RRF scores cannot drive this gate here. They depend only on rank, so the top hit scores about the same whether or not it is relevant. To gate a hybrid retriever, use an underlying score or a reranker score.
+- The useful range for TF-IDF is narrow: about 0.62 here, and accuracy collapses by 0.66. A threshold has to be tuned per retriever and per corpus.
+- These thresholds do **not** transfer to production, where `score_threshold = 0.1` applies to OpenAI embedding similarities. That value is still untested and was left unchanged. Testing it needs a paid run with real embeddings.
+- The 1.000 and 0.000 "no gate" rates partly reflect the extractive reader, which answers whenever a sentence shares a word with the question. An LLM told to use only the context may refuse some of these. The questions are also templated, so scores take few distinct values and small differences mean little.
+
 ---
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the evaluation harness and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
+`python -m pytest -q` covers the evaluation harness (including the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
 
 | Failure | Behaviour |
 |---|---|
