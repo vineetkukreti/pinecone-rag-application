@@ -134,3 +134,17 @@ def test_hard_corpus_separates_strategies_and_exposes_faithful_but_wrong():
 def test_cli_hard_corpus_flag(capsys):
     assert main(["--corpus", "hard", "--k", "1", "--min-recall", "0.99"]) == 1
     assert "100 docs, 240 chunks" in capsys.readouterr().out
+
+
+def test_perturbation_suite_reports_proxy_strengths_and_blind_spots():
+    from rag_eval.perturb import detection_rates, main
+
+    rates = detection_rates()
+    assert rates["faithful_control"] == 0.0
+    for caught in ("digit_change", "entity_swap_out_of_context", "negation"):
+        assert rates[caught] == 1.0
+    # Documented blind spots of a bag-of-tokens check: if these ever change,
+    # the README table must be updated.
+    assert rates["attribute_swap_same_doc"] == 0.0
+    assert rates["cross_doc_value_swap"] == 0.0
+    assert main(["--n", "10"]) == 0
