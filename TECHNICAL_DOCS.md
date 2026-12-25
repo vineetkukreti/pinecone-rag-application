@@ -475,7 +475,8 @@ Response:
 - No authentication/authorization
 - API keys in `.env` (not committed to git)
 - No rate limiting
-- No input sanitization beyond file type validation
+- No input sanitization beyond file type validation. File names are stored exactly as sent, so any client must treat them as untrusted text
+- The web page sets file names as text, never as HTML, and a Content Security Policy in `static/index.html` blocks inline scripts and `on*` handlers. Attach new event handlers in `app.js`, or the browser will ignore them
 
 🔒 **Production Recommendations:**
 - Add JWT authentication
