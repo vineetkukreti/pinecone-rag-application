@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from rag_eval import metrics
 from rag_eval.corpus import build_corpus, build_hard_corpus
@@ -28,6 +28,17 @@ from rag_eval.retrievers import (
 # when a look-alike's first paragraph fits in one chunk (see README).
 DEFAULT_CHUNK_SIZE = 140
 DEFAULT_OVERLAP = 20
+
+
+@dataclass(frozen=True)
+class QueryScores:
+    """Metrics for one query. ``Report`` holds their means."""
+
+    recall_at_k: float
+    mrr: float
+    context_precision: float
+    faithfulness: float
+    answer_accuracy: float
 
 
 @dataclass
@@ -54,21 +65,29 @@ def chunk_corpus(docs: dict[str, str], chunk_size: int, overlap: int) -> dict[st
     return chunks
 
 
-def evaluate(name: str, retriever: Retriever, reader: Reader, queries, k: int) -> Report:
-    r = rr = cp = f = acc = 0.0
+def score_queries(retriever: Retriever, reader: Reader, queries, k: int) -> list[QueryScores]:
+    """Score each query separately, in the order given, so runs can be paired."""
+    scores = []
     for q in queries:
         hits = retriever(q.question, k)
         doc_ids = [cid.split("#")[0] for cid, _ in hits]
         rel = {q.gold_doc_id}
-        r += metrics.recall_at_k(doc_ids, rel, k)
-        rr += metrics.reciprocal_rank(doc_ids, rel)
-        cp += metrics.context_precision_at_k(doc_ids, rel, k)
         contexts = [t for _, t in hits]
         answer = reader(q.question, contexts)
-        f += metrics.faithfulness(answer, contexts)
-        acc += metrics.answer_correct(answer, q.answer)
-    n = len(queries)
-    return Report(name, r / n, rr / n, cp / n, f / n, acc / n)
+        scores.append(QueryScores(
+            recall_at_k=metrics.recall_at_k(doc_ids, rel, k),
+            mrr=metrics.reciprocal_rank(doc_ids, rel),
+            context_precision=metrics.context_precision_at_k(doc_ids, rel, k),
+            faithfulness=metrics.faithfulness(answer, contexts),
+            answer_accuracy=float(metrics.answer_correct(answer, q.answer)),
+        ))
+    return scores
+
+
+def evaluate(name: str, retriever: Retriever, reader: Reader, queries, k: int) -> Report:
+    scores = score_queries(retriever, reader, queries, k)
+    means = {f.name: sum(getattr(s, f.name) for s in scores) / len(scores) for f in fields(QueryScores)}
+    return Report(name, **means)
 
 
 def to_markdown(reports: list[Report], k: int) -> str:
