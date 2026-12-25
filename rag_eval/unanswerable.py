@@ -33,7 +33,7 @@ from rag_eval.retrievers import (
     TfidfCosineRetriever,
     extractive_reader,
 )
-from rag_eval.run import chunk_corpus
+from rag_eval.run import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, chunk_corpus
 
 
 @dataclass(frozen=True)
@@ -172,7 +172,8 @@ def _cases_per_draw(name: str, keep_lookalikes: bool, draws: int, k: int) -> lis
     out = []
     for seed in range(draws):
         split = remove_evidence(seed=seed, keep_lookalikes=keep_lookalikes)
-        out.append(collect(split, RETRIEVERS[name][1](chunk_corpus(split.docs, 120, 20)), k))
+        chunks = chunk_corpus(split.docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP)
+        out.append(collect(split, RETRIEVERS[name][1](chunks), k))
     return out
 
 

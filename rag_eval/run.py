@@ -1,6 +1,6 @@
 """Run the offline RAG evaluation and print a markdown results table.
 
-Usage:  python -m rag_eval.run [--corpus easy|hard] [--k 3] [--chunk-size 120] [--min-recall 0.9]
+Usage:  python -m rag_eval.run [--corpus easy|hard] [--k 3] [--chunk-size 140] [--min-recall 0.9]
 Exits non-zero if recall@k falls below ``--min-recall`` (for CI gating).
 """
 
@@ -22,6 +22,12 @@ from rag_eval.retrievers import (
     extractive_reader,
     no_context_retriever,
 )
+
+
+# Chunk length includes the overlap. The hard corpus only separates retrievers
+# when a look-alike's first paragraph fits in one chunk (see README).
+DEFAULT_CHUNK_SIZE = 140
+DEFAULT_OVERLAP = 20
 
 
 @dataclass
@@ -81,8 +87,8 @@ def to_markdown(reports: list[Report], k: int) -> str:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--k", type=int, default=3)
-    p.add_argument("--chunk-size", type=int, default=120)
-    p.add_argument("--overlap", type=int, default=20)
+    p.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    p.add_argument("--overlap", type=int, default=DEFAULT_OVERLAP)
     p.add_argument("--min-recall", type=float, default=0.0)
     p.add_argument("--corpus", choices=["easy", "hard"], default="easy",
                    help="hard = paraphrased questions + near-duplicate distractor docs")
