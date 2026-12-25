@@ -13,7 +13,7 @@ A production-grade **Retrieval-Augmented Generation (RAG)** chatbot built with *
 
 - **Multi-format document upload**: PDF, TXT, DOCX, XLSX, CSV
 - **Intelligent text chunking**: Recursive character splitting with semantic boundary preservation
-- **Smart tabular data handling**: CSV/XLSX rows converted to natural language for meaningful embeddings
+- **Smart tabular data handling**: CSV/XLSX rows become labelled text for embedding, with values kept as written (`00123` and the country code `NA` survive)
 - **Semantic search**: Pinecone vector similarity search with cosine distance
 - **Reranking**: Cohere reranker (`rerank-english-v3.0`) re-orders retrieved chunks; optional, falls back to vector-search order
 - **AI-powered responses**: GPT-4o-mini generates answers with source references
@@ -107,6 +107,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   │   └── chat.py               # RAG query endpoint
 │   ├── services/
 │   │   ├── file_parser.py        # Multi-format text extraction
+│   │   ├── tabular_parser.py     # CSV/XLSX rows to labelled text
 │   │   ├── text_chunker.py       # Recursive text splitting
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
@@ -310,12 +311,13 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
+`python -m pytest -q` covers the chunker, CSV/XLSX parsing, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
 
 | Failure | Behaviour |
 |---|---|
 | `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. |
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
+| A CSV row has more cells than the header | The row is indexed without column labels and counted in a log warning, so a shifted value is never given the wrong label. |
 | No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no LLM call. |
 
 ---

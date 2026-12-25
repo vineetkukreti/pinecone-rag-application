@@ -5,14 +5,13 @@ Supported formats: TXT, PDF, DOCX, XLSX, CSV
 Each format has a dedicated parsing function with format-specific optimizations.
 """
 
-import csv
-import io
 import logging
 from pathlib import Path
 
-import pandas as pd
 from docx import Document as DocxDocument
 from PyPDF2 import PdfReader
+
+from app.services.tabular_parser import decode_text, parse_csv, parse_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +68,8 @@ def parse_file(file_path: Path, filename: str) -> str:
         "txt": _parse_txt,
         "pdf": _parse_pdf,
         "docx": _parse_docx,
-        "xlsx": _parse_xlsx,
-        "csv": _parse_csv,
+        "xlsx": parse_xlsx,
+        "csv": parse_csv,
     }
 
     parser = parsers.get(file_type)
@@ -100,13 +99,7 @@ def parse_file(file_path: Path, filename: str) -> str:
 
 def _parse_txt(file_path: Path) -> str:
     """Parse plain text files."""
-    encodings = ["utf-8", "latin-1", "cp1252"]
-    for encoding in encodings:
-        try:
-            return file_path.read_text(encoding=encoding)
-        except UnicodeDecodeError:
-            continue
-    raise FileParserError("Unable to decode text file with supported encodings.")
+    return decode_text(file_path.read_bytes())
 
 
 def _parse_pdf(file_path: Path) -> str:
@@ -158,106 +151,7 @@ def _parse_docx(file_path: Path) -> str:
     return "\n".join(content_parts)
 
 
-def _parse_xlsx(file_path: Path) -> str:
-    """
-    Parse XLSX files by converting each sheet into structured text.
-
-    Strategy: Convert tabular data to natural language format so that
-    each row retains column headers as context, making chunks semantically
-    meaningful for embedding and vector search.
-
-    Example:
-        Sheet: Sales Data
-        Row 1: Product: Widget A | Quantity: 100 | Revenue: $5000
-        Row 2: Product: Widget B | Quantity: 200 | Revenue: $10000
-    """
-    all_sheets_text = []
-
-    try:
-        xlsx_data = pd.read_excel(file_path, sheet_name=None, engine="openpyxl")
-    except Exception as e:
-        raise FileParserError(f"Failed to read XLSX file: {str(e)}") from e
-
-    for sheet_name, df in xlsx_data.items():
-        sheet_text = _dataframe_to_structured_text(df, sheet_name)
-        if sheet_text.strip():
-            all_sheets_text.append(sheet_text)
-
-    if not all_sheets_text:
-        raise FileParserError("No data could be extracted from any sheet in the XLSX file.")
-
-    return "\n\n".join(all_sheets_text)
-
-
-def _parse_csv(file_path: Path) -> str:
-    """
-    Parse CSV files by converting rows into structured text.
-
-    Uses the same strategy as XLSX: each row includes column headers
-    for semantic context preservation.
-    """
-    # Detect delimiter
-    with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-        sample = f.read(4096)
-        try:
-            dialect = csv.Sniffer().sniff(sample)
-            delimiter = dialect.delimiter
-        except csv.Error:
-            delimiter = ","
-
-    try:
-        df = pd.read_csv(file_path, delimiter=delimiter, encoding="utf-8", on_bad_lines="skip")
-    except Exception as e:
-        raise FileParserError(f"Failed to read CSV file: {str(e)}") from e
-
-    return _dataframe_to_structured_text(df, "CSV Data")
-
-
 # ─── Helper Functions ───────────────────────────────────────────
-
-
-def _dataframe_to_structured_text(df: pd.DataFrame, context_label: str) -> str:
-    """
-    Convert a pandas DataFrame to structured natural language text.
-
-    Each row is converted to: "Column1: Value1 | Column2: Value2 | ..."
-    This ensures every chunk retains column context for meaningful embeddings.
-
-    Args:
-        df: The DataFrame to convert.
-        context_label: A label for the data source (e.g., sheet name).
-
-    Returns:
-        Structured text representation of the DataFrame.
-    """
-    if df.empty:
-        return ""
-
-    # Drop completely empty rows and columns
-    df = df.dropna(how="all").dropna(axis=1, how="all")
-
-    if df.empty:
-        return ""
-
-    # Clean column names
-    columns = [str(col).strip() for col in df.columns]
-
-    lines = [f"[{context_label}]", f"Columns: {', '.join(columns)}", ""]
-
-    for row_index, row in df.iterrows():
-        row_parts = []
-        for col_name, value in zip(columns, row.values):
-            # Skip NaN/empty values
-            if pd.isna(value):
-                continue
-            str_value = str(value).strip()
-            if str_value:
-                row_parts.append(f"{col_name}: {str_value}")
-
-        if row_parts:
-            lines.append(f"Row {row_index + 1}: {' | '.join(row_parts)}")
-
-    return "\n".join(lines)
 
 
 def _heading_level(style_name: str) -> int:
