@@ -62,3 +62,19 @@ def faithfulness(answer: str, contexts: list[str]) -> float:
 def answer_correct(answer: str, gold: str) -> bool:
     """Exact-match check: the gold value appears as a token in the answer."""
     return gold.lower() in tokenize(answer)
+
+
+def evidence_hit_at_k(
+    doc_ids: list[str], contexts: list[str], gold_doc: str, gold: str, k: int
+) -> float:
+    """Chunk-level relevance: 1.0 if a top-k chunk is from the gold document
+    *and* contains the gold answer token, else 0.0.
+
+    Document-level recall counts any chunk of the gold document as a hit, even
+    one that cannot answer the question. This metric only credits the
+    answer-bearing chunk, so it bounds what an extractive reader can achieve.
+    """
+    for did, text in list(zip(doc_ids, contexts))[:k]:
+        if did == gold_doc and answer_correct(text, gold):
+            return 1.0
+    return 0.0
