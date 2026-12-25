@@ -107,8 +107,8 @@
    │
    ├─ PDF    → PyPDF2 (page-by-page extraction)
    ├─ DOCX   → python-docx (paragraphs + tables)
-   ├─ XLSX   → openpyxl + pandas (convert to NL)
-   ├─ CSV    → pandas (convert to NL)
+   ├─ XLSX   → tabular_parser.py, openpyxl (convert to NL)
+   ├─ CSV    → tabular_parser.py, csv module (convert to NL)
    └─ TXT    → direct read (multi-encoding)
    │
    ▼
@@ -298,6 +298,14 @@ for table in doc.tables:
 
 # This preserves column context in each chunk!
 ```
+
+`tabular_parser.py` does no type inference, because the chatbot quotes these values back:
+
+- **Values stay as written.** `00123` keeps its zeros, and `NA` and `null` are text, not missing values. In XLSX, a number formatted as `00000` is written with its zeros, and formula errors such as `#N/A` are left out.
+- **CSV delimiter:** the one of `,` `;` tab `|` that splits the most of the first 50 rows like the header; a comma if none does.
+- **CSV and TXT encoding:** UTF-16 if marked, then UTF-8, then Windows-1252, then Latin-1. Any other single-byte encoding is read as Windows-1252, so its accented letters will be wrong.
+- **CSV rows longer than the header** are kept as `Row N (does not match the columns): a | b | c` and counted in a log warning. An unquoted comma shifts cells, so labels would be wrong. A row that is too short is labelled from the left.
+- The first non-blank row is always taken as the header.
 
 ---
 

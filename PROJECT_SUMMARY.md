@@ -86,6 +86,7 @@ pinecone-rag-application/
 │   │
 │   ├── services/
 │   │   ├── file_parser.py        # Multi-format text extraction ⭐
+│   │   ├── tabular_parser.py     # CSV/XLSX rows to labelled text
 │   │   ├── text_chunker.py       # Recursive text splitting ⭐
 │   │   ├── embedding_service.py  # OpenAI embeddings
 │   │   ├── pinecone_service.py   # Vector operations
