@@ -153,7 +153,7 @@ An offline, deterministic harness lives in `rag_eval/`. It needs no API keys and
 
 - **Corpus**: 50 fictional documents rendered from a known fact table, with 100 questions that each have an exact answer and one gold document (the RIKER approach, arXiv:2601.08847). All entities are invented.
 - **Chunking**: uses the app's own `chunk_text`.
-- **Metrics**: recall@k, MRR, context precision@k, a lexical faithfulness proxy (every content token and number in an answer sentence must appear in the retrieved context), and exact-match answer accuracy.
+- **Metrics**: recall@k (document level), answer-chunk recall@k (chunk level), MRR, context precision@k, a lexical faithfulness proxy (every content token and number in an answer sentence must appear in the retrieved context), and exact-match answer accuracy.
 - **No-context ablation**: retrieval is turned off to show that faithfulness on its own can be misleading.
 
 ```bash
@@ -163,17 +163,17 @@ python -m pytest -q
 
 Results of the retrieval-strategy sweep (extractive reader, chunk size 120, overlap 20). "Dense" is an offline TF-IDF cosine stand-in (word + char 4-grams), not a learned embedding. Hybrid uses Reciprocal Rank Fusion (Cormack et al., SIGIR 2009, k=60):
 
-| Config | Recall@3 | MRR | Context precision@3 | Faithfulness | Answer accuracy |
-|---|---|---|---|---|---|
-| BM25 + extractive reader | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
-| TF-IDF cosine (dense stand-in) | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
-| Hybrid RRF (BM25 + TF-IDF) | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
-| No-context ablation | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Config | Recall@3 | Answer-chunk recall@3 | MRR | Context precision@3 | Faithfulness | Answer accuracy |
+|---|---|---|---|---|---|---|
+| BM25 + extractive reader | 1.000 | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
+| TF-IDF cosine (dense stand-in) | 1.000 | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
+| Hybrid RRF (BM25 + TF-IDF) | 1.000 | 1.000 | 1.000 | 0.667 | 1.000 | 1.000 |
+| No-context ablation | 0.000 | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
 
 How to read these results:
 - The corpus is synthetic and easy, so these numbers check that the harness works. They do not measure how the production stack performs. The production stack is OpenAI embeddings, then Pinecone, then a Cohere reranker, then GPT-4o-mini. It needs paid APIs, so it is not run here. Any callable `(query, k) -> [(chunk_id, text)]` can be passed in as a retriever.
 - All three strategies hit the ceiling, so this corpus does not separate them. A harder corpus (paraphrased questions, near-duplicate distractors) is needed before the sweep can rank strategies.
-- At `--k 1`, recall@1 is still 1.000 but answer accuracy falls to 0.500. Recall is scored per document, and half the time the top chunk is the gold document's chunk that does not hold the answer. Chunk-level relevance labels would expose this.
+- At `--k 1`, recall@1 is still 1.000 but answer accuracy falls to 0.500. Recall is scored per document, and half the time the top chunk is the gold document's chunk that does not hold the answer. **Answer-chunk recall@k** exposes this: it counts a hit only when a top-k chunk is from the gold document *and* contains the gold answer, a label taken exactly from the fact table. At k=1 it is 0.500, matching accuracy.
 - Context precision tops out at about 0.67. Each document is split into two chunks, and only one of them holds the answer.
 - The no-context run abstains, so it scores perfect faithfulness and zero accuracy. Always report faithfulness alongside accuracy and recall.
 - Faithfulness here is a lexical proxy, not an LLM judge. It is strict on numbers, and a test (`tests/test_rag_eval.py`) checks that it catches a one-digit "plausible but wrong" change.
@@ -184,19 +184,19 @@ The easy corpus cannot rank strategies, so a harder variant is included. Each go
 
 `python -m rag_eval.run --corpus hard --k 1` (chunk size 120, overlap 20):
 
-| Config | Recall@1 | MRR | Context precision@1 | Faithfulness | Answer accuracy |
-|---|---|---|---|---|---|
-| BM25 + extractive reader | 0.900 | 0.900 | 0.900 | 1.000 | 0.400 |
-| TF-IDF cosine (dense stand-in) | 0.820 | 0.820 | 0.820 | 1.000 | 0.400 |
-| Hybrid RRF (BM25 + TF-IDF) | 0.900 | 0.900 | 0.900 | 1.000 | 0.400 |
-| No-context ablation | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
+| Config | Recall@1 | Answer-chunk recall@1 | MRR | Context precision@1 | Faithfulness | Answer accuracy |
+|---|---|---|---|---|---|---|
+| BM25 + extractive reader | 0.900 | 0.400 | 0.900 | 0.900 | 1.000 | 0.400 |
+| TF-IDF cosine (dense stand-in) | 0.820 | 0.400 | 0.820 | 0.820 | 1.000 | 0.400 |
+| Hybrid RRF (BM25 + TF-IDF) | 0.900 | 0.400 | 0.900 | 0.900 | 1.000 | 0.400 |
+| No-context ablation | 0.000 | 0.000 | 0.000 | 0.000 | 1.000 | 0.000 |
 
-At k=3 the MRR is 0.950 for BM25 and hybrid and 0.910 for TF-IDF, and recall@3 is 1.000 for all three.
+At k=3 the MRR is 0.950 for BM25 and hybrid and 0.910 for TF-IDF. Recall@3 is 1.000 for all three, but answer-chunk recall@3 is only 0.600.
 
 How to read these results:
 - The strategies now separate. On name-only lexical matching, TF-IDF cosine is fooled by the distractor more often than BM25 is. RRF fusion recovers BM25's ranking. It does not improve on it.
 - Faithfulness stays at 1.000 while accuracy falls to 0.400. The reader quotes the context faithfully, but that context is the wrong sentence or the distractor. This is the plausible-but-wrong failure: a faithfulness score alone would hide it.
-- The accuracy limit is mostly the reader, not retrieval. With paraphrased questions, a lexical reader cannot tell which sentence answers them. An LLM reader is the intended fix. It needs to be benchmarked with a mocked or recorded client.
+- Answer-chunk recall separates retrieval errors from reader errors. At k=1 it equals accuracy (0.400). Document recall is 0.900, but the top chunk is usually the gold document's *other* chunk, so the loss comes from chunk-level retrieval, not the reader. At k=3 the answer-bearing chunk is in context 60% of the time, but accuracy stays at 0.400. That 0.2 gap is the lexical reader choosing the wrong sentence. Fixes are better chunk ranking (for example, a reranker) and an LLM reader. An LLM reader needs to be benchmarked with a mocked or recorded client.
 - This corpus is still synthetic and small. These figures do not predict production performance.
 
 ### Unanswerable questions and the score threshold
