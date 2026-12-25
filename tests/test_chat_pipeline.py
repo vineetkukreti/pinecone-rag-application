@@ -23,6 +23,7 @@ class FakeVendors:
         self.rerank_order = [3, 0, 1]
         self.embed_error = self.query_error = self.rerank_error = self.chat_error = None
         self.chat_calls, self.rerank_calls, self.cohere_clients = [], [], []
+        self.query_calls, self.unready_ids = [], []
 
     def embed(self, **kwargs):
         if self.embed_error:
@@ -30,6 +31,7 @@ class FakeVendors:
         return NS(data=[NS(embedding=[0.1, 0.2], index=0)])
 
     def query(self, **kwargs):
+        self.query_calls.append(kwargs)
         if self.query_error:
             raise self.query_error
         return {"matches": self.matches[: kwargs["top_k"]]}
@@ -90,6 +92,12 @@ def pipeline(monkeypatch):
         _module("pinecone", Pinecone=lambda **kw: pinecone_client, ServerlessSpec=lambda **kw: kw),
     )
     monkeypatch.setitem(sys.modules, "cohere", _module("cohere", Client=vendors.cohere_client))
+    # Stands in for the SQLite lookup, which tests/test_upload_cleanup.py covers.
+    monkeypatch.setitem(
+        sys.modules,
+        "app.services.document_store",
+        _module("document_store", unready_document_ids=lambda: vendors.unready_ids),
+    )
 
     def forget_services():
         for name in SERVICES:
@@ -170,6 +178,16 @@ def test_low_scores_are_dropped_before_reranking(pipeline):
     pipeline.vendors.rerank_order = [0]
     assert _names(pipeline.chat.process_query("q")) == ["a.txt"]
     assert pipeline.vendors.rerank_calls[0]["documents"] == ["text-a"]
+
+
+def test_unready_documents_are_excluded_inside_the_query(pipeline):
+    pipeline.chat.process_query("q")
+    pipeline.vendors.unready_ids = ["doc-1", "doc-2"]
+    pipeline.chat.process_query("q")
+    assert [c["filter"] for c in pipeline.vendors.query_calls] == [
+        None,
+        {"document_id": {"$nin": ["doc-1", "doc-2"]}},
+    ]
 
 
 def test_no_relevant_match_abstains_without_calling_llm(pipeline):

@@ -182,6 +182,7 @@ async function handleFileUpload(file) {
     } catch (error) {
         console.error('Upload error:', error);
         showNotification(`Upload failed: ${error.message}`, 'error');
+        await loadDocuments(); // show the failed document so it can be deleted
     } finally {
         state.isUploading = false;
         setTimeout(hideUploadProgress, 1500);
@@ -265,7 +266,7 @@ function createDocumentCard(doc) {
                     <span>🧩 ${doc.chunk_count} chunks</span>
                     <span>📅 ${date}</span>
                 </div>
-                <div class="doc-status ${statusClass}">${statusIcon} ${doc.status}</div>
+                <div class="doc-status ${statusClass}">${statusIcon} ${doc.status.replace('_', ' ')}</div>
             </div>
             <div class="doc-actions">
                 <button

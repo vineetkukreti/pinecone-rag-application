@@ -111,6 +111,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
 │   │   ├── reranker_service.py   # Cohere reranking
+│   │   ├── document_store.py     # Which documents retrieval must skip
 │   │   └── chat_service.py       # RAG pipeline orchestration
 │   └── utils/helpers.py          # Shared utilities
 ├── static/                       # Frontend (HTML/CSS/JS)
@@ -312,10 +313,15 @@ How to read these results:
 
 `python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
 
+The upload tests (`tests/test_upload_cleanup.py`) run the real upload route against a temporary SQLite database and a fake index that can fail on a chosen batch. They need the packages in `requirements.txt` and are skipped if those are missing.
+
 | Failure | Behaviour |
 |---|---|
 | `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. |
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
+| An upload fails after some vectors were stored (a later batch or the final database commit) | HTTP 500. The document's vectors are deleted from Pinecone and it is listed as `error` with 0 chunks. |
+| That vector deletion fails too | HTTP 500. The document is listed as `cleanup_failed`. Deleting it (UI or `DELETE /api/documents/{id}`) retries the vector deletion, and it stays listed until that succeeds. |
+| A document is not `ready` (processing, `error` or `cleanup_failed`) | Its vectors are excluded inside the Pinecone query, so chat never cites it and leftover vectors do not use up result slots. This also covers uploads that failed before this cleanup existed. |
 | No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no LLM call. |
 
 ---

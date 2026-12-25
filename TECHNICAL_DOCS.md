@@ -152,8 +152,10 @@
    ▼
 8. database.py: Save metadata to SQLite
    │
-   ├─ Insert Document record (id, filename, status=ready)
-   └─ Insert Chunk records (id, doc_id, text, vector_id)
+   ├─ Set the Document record to status=ready (inserted as processing before step 4)
+   ├─ Insert Chunk records (id, doc_id, text, vector_id)
+   └─ If any step from parsing onwards fails: delete the document's vectors,
+      then set status=error (or cleanup_failed if that delete fails too)
    │
    ▼
 9. Response: Return document details to frontend
@@ -181,7 +183,7 @@
    ▼
 4. pinecone_service.py: Vector similarity search
    │
-   ├─ Query Pinecone with query vector
+   ├─ Query Pinecone with query vector, excluding documents that are not ready
    ├─ Use cosine similarity metric
    ├─ Return top-5 matches
    └─ Result: List of matching chunks with scores
@@ -338,7 +340,7 @@ CREATE TABLE documents (
     file_type   TEXT NOT NULL,         -- pdf, txt, docx, xlsx, csv
     file_size   INTEGER NOT NULL,
     chunk_count INTEGER DEFAULT 0,
-    status      TEXT DEFAULT 'processing',  -- processing, ready, error
+    status      TEXT DEFAULT 'processing',  -- processing, ready, error, cleanup_failed
     created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
 );

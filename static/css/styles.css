@@ -458,7 +458,8 @@ body {
     background: rgba(251, 191, 36, 0.1);
 }
 
-.doc-status.error {
+.doc-status.error,
+.doc-status.cleanup_failed {
     color: var(--color-danger);
     background: rgba(248, 113, 113, 0.1);
 }
