@@ -244,9 +244,13 @@ function renderDocumentList() {
         return;
     }
 
-    container.innerHTML = documents.map(doc => createDocumentCard(doc)).join('');
+    container.replaceChildren(...documents.map(createDocumentCard));
 }
 
+/**
+ * Build one document card. The file name is chosen by whoever uploaded the file,
+ * so it is only ever set as text or as a property, never put into the markup.
+ */
 function createDocumentCard(doc) {
     const icon = FILE_ICONS[doc.file_type] || '📄';
     const size = formatFileSize(doc.file_size);
@@ -255,11 +259,12 @@ function createDocumentCard(doc) {
     const statusClass = doc.status;
     const statusIcon = doc.status === 'ready' ? '✓' : doc.status === 'processing' ? '⏳' : '✗';
 
-    return `
+    const template = document.createElement('template');
+    template.innerHTML = `
         <div class="document-card" data-doc-id="${doc.id}">
             <div class="doc-icon">${icon}</div>
             <div class="doc-info">
-                <div class="doc-name" title="${doc.filename}">${doc.filename}</div>
+                <div class="doc-name"></div>
                 <div class="doc-meta">
                     <span>📏 ${size}</span>
                     <span>🧩 ${doc.chunk_count} chunks</span>
@@ -270,13 +275,22 @@ function createDocumentCard(doc) {
             <div class="doc-actions">
                 <button
                     class="delete-btn"
-                    onclick="confirmDelete('${doc.id}', '${escapeHtml(doc.filename)}')"
                     title="Delete document"
-                    aria-label="Delete ${doc.filename}"
                 >🗑️</button>
             </div>
         </div>
     `;
+
+    const card = template.content.firstElementChild;
+    const name = card.querySelector('.doc-name');
+    name.textContent = doc.filename;
+    name.title = doc.filename;
+
+    const deleteBtn = card.querySelector('.delete-btn');
+    deleteBtn.setAttribute('aria-label', `Delete ${doc.filename}`);
+    deleteBtn.addEventListener('click', () => confirmDelete(doc.id, doc.filename));
+
+    return card;
 }
 
 function confirmDelete(docId, filename) {
@@ -714,8 +728,10 @@ function showNotification(message, type = 'info') {
     notification.innerHTML = `
         <span class="notification-icon">${icons[type] || icons.info}</span>
         <span class="notification-message">${escapeHtml(message)}</span>
-        <button class="notification-close" onclick="this.parentElement.remove()">✕</button>
+        <button class="notification-close">✕</button>
     `;
+    notification.querySelector('.notification-close')
+        .addEventListener('click', () => notification.remove());
 
     // Inject notification styles dynamically (once)
     if (!document.getElementById('notification-styles')) {
@@ -801,6 +817,10 @@ function formatDate(dateStr) {
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+/**
+ * Escape text for use between HTML tags. Quotes are NOT escaped, so the result is
+ * not safe inside an attribute; set those with setAttribute or a property.
+ */
 function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;

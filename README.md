@@ -318,6 +318,8 @@ How to read these results:
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
 | No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no LLM call. |
 
+`tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
+
 ---
 
 ## ⚙️ Configuration
