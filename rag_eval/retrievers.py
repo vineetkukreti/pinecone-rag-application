@@ -137,6 +137,10 @@ class TfidfCosineRetriever(ScoredRetriever):
 class RRFHybridRetriever(ScoredRetriever):
     """Hybrid retrieval via Reciprocal Rank Fusion (Cormack, Clarke & Buettcher,
     SIGIR 2009): score(d) = sum_r 1 / (rrf_k + rank_r(d)), with rank starting at 1.
+
+    Ties go to the retriever listed first. With two retrievers this matters: if
+    they swap their top two chunks, both chunks score the same, so the first
+    retriever alone decides which one ranks first.
     """
 
     def __init__(self, retrievers: list[Retriever], rrf_k: int = 60, depth: int = 20) -> None:

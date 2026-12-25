@@ -205,7 +205,8 @@ The easy corpus cannot rank strategies, so a harder variant is included. Each go
 At k=3 the MRR is 0.950 for BM25 and hybrid and 0.910 for TF-IDF, and recall@3 is 1.000 for all three.
 
 How to read these results:
-- The strategies now separate. On name-only lexical matching, TF-IDF cosine is fooled by the distractor more often than BM25 is. RRF fusion recovers BM25's ranking. It does not improve on it.
+- BM25 and TF-IDF now separate. On name-only lexical matching, TF-IDF cosine is fooled by the distractor more often than BM25 is. The paired comparison below puts an interval on that gap.
+- The hybrid row matches BM25 only because BM25 is listed first in the fusion. It is not evidence that fusion helps (see "Hybrid RRF at k=1" below).
 - Faithfulness stays at 1.000 while accuracy falls to 0.400. The reader quotes the context faithfully, but that context is the wrong sentence or the distractor. This is the plausible-but-wrong failure: a faithfulness score alone would hide it.
 - The accuracy limit is mostly the reader, not retrieval. With paraphrased questions, a lexical reader cannot tell which sentence answers them. An LLM reader is the intended fix. It needs to be benchmarked with a mocked or recorded client.
 - This corpus is still synthetic and small. These figures do not predict production performance.
@@ -221,6 +222,45 @@ How to read these results:
 | 200 | 141 | 1.000 | 0.970 | 0.500 | 0.490 |
 
 Scores swing because the documents are short and share one template, so a small size change moves the same boundary in every document. Do not read the 140 row as a general BM25 advantage, or this table as chunk-size advice. The default was 120 until the chunker was fixed: the old chunker let "120" grow to 140, so 140 keeps the same chunk boundaries and reproduces the retrieval tables above exactly.
+
+### Are the differences real? (paired comparison)
+
+The tables above show means only. `rag_eval/compare.py` puts an interval on each difference, using the fact that every retriever answers the same questions:
+
+```bash
+python -m rag_eval.compare --corpus hard --k 1 --chunk-sizes 100 120 140 160 200
+```
+
+- **Interval**: 95% percentile bootstrap, 10,000 resamples, fixed seed. It resamples cities, not questions, because the two questions about a city are not independent.
+- **p**: a paired test that randomly flips the sign of each city's difference.
+- **Separated** means the interval excludes zero *and* p < 0.05. The bootstrap alone is too lenient when few cities differ: 4 cities out of 50, all in one direction, are enough to exclude zero, although the exact sign-flip p is 0.125.
+
+BM25 minus TF-IDF, hard corpus, k=1:
+
+| Chunk size | Recall@1 difference | 95% interval | Cities won / lost / tied | p | Separated? |
+|---|---|---|---|---|---|
+| 100 | +0.000 | [+0.000, +0.000] | 0 / 0 / 50 | 1.000 | no |
+| 120 | +0.000 | [+0.000, +0.000] | 0 / 0 / 50 | 1.000 | no |
+| 140 (default) | +0.080 | [+0.030, +0.130] | 8 / 0 / 42 | 0.008 | yes |
+| 160 | +0.340 | [+0.240, +0.440] | 42 / 8 / 0 | <0.001 | yes |
+| 200 | +0.030 | [+0.000, +0.080] | 2 / 0 / 48 | 0.497 | no |
+
+How to read these results:
+- The BM25 advantage at the default size is more than question-sampling noise. The 0.030 gap at size 200 rests on 2 cities and should not be read as a difference.
+- The interval covers the choice of cities only. It does not cover the choice of chunk size, which moves the gap from 0.000 to 0.340, far outside the interval at 140. A separated result at one setting is not a general ranking.
+- Answer accuracy points the other way at size 100, where TF-IDF leads by 0.330 (interval 0.260 to 0.390). It is not separated at the other four sizes.
+- A [0, 0] interval means the two retrievers scored the same on every city in this corpus. It does not prove they are equivalent.
+- The documents share one template, so the cities are more alike than real documents would be. Expect wider intervals on real data. The p-values are not corrected for the number of comparisons.
+
+**Hybrid RRF at k=1 copies whichever retriever is listed first.** When BM25 and TF-IDF disagree on the top chunk here, they swap the same two chunks. Both chunks then get the same fused score, and the tie goes to the first retriever:
+
+| Chunk size | Questions where the top chunk differs | Tied fused scores | Recall@1, BM25 first | Recall@1, TF-IDF first |
+|---|---|---|---|---|
+| 140 | 8 | 8 | 0.900 | 0.820 |
+| 160 | 50 | 50 | 0.500 | 0.160 |
+| 200 | 3 | 3 | 1.000 | 0.970 |
+
+This corpus therefore cannot show whether fusion helps at k=1. An earlier version of this README said that RRF "recovers BM25's ranking"; that was this tie-break. Weighted fusion or a third retriever would break the ties.
 
 ### Unanswerable questions and the score threshold
 
@@ -270,7 +310,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
+`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
 
 | Failure | Behaviour |
 |---|---|
