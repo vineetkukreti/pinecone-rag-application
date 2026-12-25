@@ -3,7 +3,7 @@ import pytest
 from rag_eval import unanswerable as un
 from rag_eval.corpus import EvalQuery, build_facts, distractor_id, doc_id
 from rag_eval.retrievers import BM25Retriever, RRFHybridRetriever, TfidfCosineRetriever
-from rag_eval.run import chunk_corpus
+from rag_eval.run import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, chunk_corpus
 
 
 def _case(answerable, *scored_texts, answer="1200", city="x"):
@@ -48,7 +48,7 @@ def test_leak_check_flags_surviving_answer():
     lambda c: RRFHybridRetriever([BM25Retriever(c), TfidfCosineRetriever(c)]),
 ])
 def test_search_scores_are_ordered_and_match_call(make):
-    r = make(chunk_corpus(un.remove_evidence().docs, 120, 20))
+    r = make(chunk_corpus(un.remove_evidence().docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP))
     hits = r.search("When did Velora come into existence?", 5)
     scores = [s for _, _, s in hits]
     assert hits and scores == sorted(scores, reverse=True) and scores[-1] > 0
@@ -95,7 +95,7 @@ def test_choose_threshold_separates_and_stays_off_when_useless():
 
 def test_tuning_and_held_out_share_no_city():
     split = un.remove_evidence()
-    cases = un.collect(split, BM25Retriever(chunk_corpus(split.docs, 120, 20)), 3)
+    cases = un.collect(split, BM25Retriever(chunk_corpus(split.docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP)), 3)
     tuning, held_out = un.split_by_city(cases, seed=0)
     assert len(tuning) + len(held_out) == len(cases)
     assert not {c.query.gold_doc_id for c in tuning} & {c.query.gold_doc_id for c in held_out}
@@ -109,7 +109,7 @@ def test_lookalikes_break_the_score_gate():
         aucs = {}
         for keep in (True, False):
             split = un.remove_evidence(keep_lookalikes=keep)
-            cases = un.collect(split, make(chunk_corpus(split.docs, 120, 20)), 3)
+            cases = un.collect(split, make(chunk_corpus(split.docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP)), 3)
             aucs[keep] = un.auroc(cases)
             assert un.evaluate_gate(cases, 0.0).false_answer_rate == float(keep)
         assert aucs[False] == 1.0 and aucs[True] < ceiling

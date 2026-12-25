@@ -305,14 +305,16 @@ for table in doc.tables:
 
 ### Recursive Character Splitter
 ```python
-def chunk_text(text, chunk_size=1000, overlap=200):
+def chunk_text(text, chunk_size=1000, chunk_overlap=200):
     # 1. Try to split on paragraph boundaries ("\n\n")
     # 2. If pieces too large, split on line boundaries ("\n")
     # 3. If still too large, split on sentence boundaries (". ")
-    # 4. If still too large, split on word boundaries (" ")
-    # 5. Last resort: hard split by character count
+    # 4. If still too large, split on clause boundaries (", ")
+    # 5. If still too large, split on word boundaries (" ")
+    # 6. Last resort: hard split by character count
     
-    # Apply overlap between chunks for context continuity
+    # Each piece adds at most chunk_size - chunk_overlap new characters, so
+    # chunks stay within chunk_size once overlap is added
     # Find clean word boundaries for overlap start
 ```
 
@@ -395,7 +397,7 @@ chat_model = "gpt-4o-mini"                  # Fast, cost-effective
 chat_temperature = 0.3                       # Low = more focused
 chat_max_tokens = 1024
 
-chunk_size = 1000                            # Characters per chunk
+chunk_size = 1000                            # Max characters per chunk, overlap included
 chunk_overlap = 200                          # Overlap for context
 
 top_k_results = 5                            # Chunks to retrieve

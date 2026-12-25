@@ -6,6 +6,7 @@ boundaries for better semantic coherence in embeddings.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 
 from app.config import settings
@@ -34,19 +35,39 @@ def chunk_text(
     Split text into overlapping chunks using recursive character splitting.
 
     The algorithm tries to split on the largest semantic boundary first
-    (paragraphs → lines → sentences → words → characters), creating
+    (paragraphs → lines → sentences → clauses → words → characters), creating
     chunks that respect natural text structure.
+
+    Guarantees:
+        * No chunk is longer than ``chunk_size``, overlap included.
+        * Every chunk is an exact slice of ``text`` (outer whitespace trimmed),
+          so punctuation and line breaks at boundaries are kept.
+        * Only whitespace can be missing from the chunks taken together.
+
+    To leave room for the overlap, each chunk of a split text adds at most
+    ``chunk_size - chunk_overlap`` new characters.
 
     Args:
         text: The full text to split into chunks.
         chunk_size: Maximum characters per chunk. Defaults to config value.
-        chunk_overlap: Number of overlapping characters between chunks.
+        chunk_overlap: Maximum characters repeated from the previous chunk.
+            Defaults to config value; 0 disables overlap.
 
     Returns:
-        List of TextChunk objects with index and text content.
+        List of TextChunk objects, indexed consecutively from 0.
+
+    Raises:
+        ValueError: If not ``0 <= chunk_overlap < chunk_size``.
     """
-    chunk_size = chunk_size or settings.chunk_size
-    chunk_overlap = chunk_overlap or settings.chunk_overlap
+    if chunk_size is None:
+        chunk_size = settings.chunk_size
+    if chunk_overlap is None:
+        chunk_overlap = settings.chunk_overlap
+    if not 0 <= chunk_overlap < chunk_size:
+        raise ValueError(
+            f"need 0 <= chunk_overlap < chunk_size, "
+            f"got chunk_overlap={chunk_overlap}, chunk_size={chunk_size}"
+        )
 
     if not text or not text.strip():
         return []
@@ -55,17 +76,19 @@ def chunk_text(
     if len(text) <= chunk_size:
         return [TextChunk(index=0, text=text.strip(), char_count=len(text.strip()))]
 
-    raw_chunks = _recursive_split(text, DEFAULT_SEPARATORS, chunk_size)
+    pieces = _recursive_split(text, DEFAULT_SEPARATORS, chunk_size - chunk_overlap)
 
-    # Merge small chunks and apply overlap
-    merged_chunks = _merge_with_overlap(raw_chunks, chunk_size, chunk_overlap)
-
-    # Build final TextChunk objects
-    result = []
-    for i, chunk_text_content in enumerate(merged_chunks):
-        cleaned = chunk_text_content.strip()
-        if cleaned:
-            result.append(TextChunk(index=i, text=cleaned, char_count=len(cleaned)))
+    result: list[TextChunk] = []
+    previous = ""
+    for piece in pieces:
+        # A whitespace-only piece would yield a chunk that only repeats overlap.
+        # Keep it in ``previous`` so the next overlap still matches the source.
+        if not piece.strip():
+            previous += piece
+            continue
+        content = (_overlap_tail(previous, chunk_overlap) + piece).strip()
+        result.append(TextChunk(index=len(result), text=content, char_count=len(content)))
+        previous = piece
 
     logger.info(
         f"Split text ({len(text)} chars) into {len(result)} chunks "
@@ -77,121 +100,71 @@ def chunk_text(
 def _recursive_split(
     text: str,
     separators: list[str],
-    chunk_size: int,
+    max_len: int,
 ) -> list[str]:
     """
-    Recursively split text using a hierarchy of separators.
+    Recursively split text using a hierarchy of separators, losing nothing.
 
-    Tries the first separator; if resulting pieces are still too large,
-    recursively applies the next separator to those pieces.
+    Each separator stays at the end of the piece before it, so joining the
+    pieces gives back ``text`` exactly.
 
     Args:
         text: Text to split.
-        separators: Ordered list of separators to try.
-        chunk_size: Maximum size for each resulting piece.
+        separators: Ordered list of separators to try, ending with "".
+        max_len: Maximum length of each piece, not counting trailing whitespace.
 
     Returns:
-        List of text pieces, each at most chunk_size characters.
+        List of consecutive pieces of ``text``.
     """
-    if not text:
-        return []
+    if _fits(text, max_len):
+        return [text] if text else []
 
-    # Base case: text fits in a single chunk
-    if len(text) <= chunk_size:
-        return [text]
+    separator, *finer = separators
+    if separator == "":
+        # Last resort: hard split by character count
+        return [text[i : i + max_len] for i in range(0, len(text), max_len)]
+    if separator not in text:
+        return _recursive_split(text, finer, max_len)
 
-    # Try each separator
-    for i, separator in enumerate(separators):
-        if separator == "":
-            # Last resort: hard split by character count
-            return _hard_split(text, chunk_size)
-
-        if separator not in text:
+    *head, last = text.split(separator)
+    result = []
+    current = ""
+    for part in [h + separator for h in head] + [last]:
+        if _fits(current + part, max_len):
+            current += part
             continue
-
-        # Split on this separator
-        pieces = text.split(separator)
-        result = []
-        current_piece = ""
-
-        for piece in pieces:
-            # Build up pieces that fit within chunk_size
-            test_piece = (
-                current_piece + separator + piece if current_piece else piece
-            )
-
-            if len(test_piece) <= chunk_size:
-                current_piece = test_piece
-            else:
-                # Current piece is full — save it
-                if current_piece:
-                    result.append(current_piece)
-
-                # If this individual piece is too large, split it further
-                if len(piece) > chunk_size:
-                    sub_pieces = _recursive_split(
-                        piece, separators[i + 1 :], chunk_size
-                    )
-                    result.extend(sub_pieces)
-                    current_piece = ""
-                else:
-                    current_piece = piece
-
-        if current_piece:
-            result.append(current_piece)
-
-        return result
-
-    return [text]
-
-
-def _hard_split(text: str, chunk_size: int) -> list[str]:
-    """Split text into fixed-size pieces as a last resort."""
-    return [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
-
-
-def _merge_with_overlap(
-    chunks: list[str],
-    chunk_size: int,
-    overlap: int,
-) -> list[str]:
-    """
-    Apply overlap between consecutive chunks.
-
-    Each chunk (except the first) begins with the last `overlap` characters
-    of the previous chunk, providing context continuity for embeddings.
-
-    Args:
-        chunks: List of text chunks.
-        chunk_size: Maximum size per chunk (overlap may slightly exceed this).
-        overlap: Number of characters to overlap.
-
-    Returns:
-        List of chunks with overlap applied.
-    """
-    if len(chunks) <= 1 or overlap <= 0:
-        return chunks
-
-    result = [chunks[0]]
-
-    for i in range(1, len(chunks)):
-        prev_chunk = chunks[i - 1]
-        current_chunk = chunks[i]
-
-        # Take the last `overlap` characters from the previous chunk
-        overlap_text = prev_chunk[-overlap:] if len(prev_chunk) >= overlap else prev_chunk
-
-        # Find a clean break point in the overlap (start of a word)
-        clean_start = _find_word_boundary(overlap_text)
-        overlap_text = overlap_text[clean_start:]
-
-        merged = overlap_text + " " + current_chunk if overlap_text else current_chunk
-        result.append(merged.strip())
-
+        # Current piece is full — save it
+        if current:
+            result.append(current)
+        if _fits(part, max_len):
+            current = part
+        else:
+            # This part alone is too large, split it further
+            result.extend(_recursive_split(part, finer, max_len))
+            current = ""
+    if current:
+        result.append(current)
     return result
 
 
-def _find_word_boundary(text: str) -> int:
-    """Find the index of the first word boundary (space) in the text."""
-    space_index = text.find(" ")
-    return space_index + 1 if space_index != -1 else 0
+def _fits(text: str, max_len: int) -> bool:
+    """Trailing whitespace is trimmed from chunks, so it does not count."""
+    return len(text.rstrip()) <= max_len
+
+
+def _overlap_tail(previous: str, overlap: int) -> str:
+    """
+    Return at most the last ``overlap`` characters of the previous piece.
+
+    The tail starts at a word boundary. Text without any whitespace (such as
+    Chinese or a long token) has none, so there the cut is by character.
+    """
+    if overlap == 0:
+        return ""
+    if len(previous) <= overlap:
+        return previous
+    tail = previous[-overlap:]
+    if previous[-overlap - 1].isspace():
+        return tail
+    boundary = re.search(r"\s+", tail)
+    return tail[boundary.end():] if boundary else tail

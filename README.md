@@ -145,6 +145,17 @@ Interactive API docs available at [http://localhost:8000/docs](http://localhost:
 5. **Query** → User question is embedded and matched against stored vectors
 6. **Generate** → Top matching chunks form context for GPT to generate an answer
 
+### Chunking guarantees
+
+`app/services/text_chunker.py` defaults to 1,000-character chunks with up to 200 characters of overlap. `tests/test_text_chunker.py` checks these properties on seeded random text:
+
+- No chunk is longer than `chunk_size`, overlap included.
+- Every chunk is an exact slice of the parsed text, so punctuation and line breaks survive at boundaries.
+- Nothing but whitespace is dropped between chunks.
+- `chunk_overlap=0` means no overlap. An overlap that is negative or not smaller than `chunk_size` raises `ValueError`.
+
+Earlier versions broke the first, second and fourth. On a synthetic 20,000-word text at the default settings, 133 of 142 chunks were over the limit (longest 1,199 characters). The same text now gives 178 chunks (longest 998), so expect more vectors per document. Documents already indexed keep their old chunks until you delete and re-upload them.
+
 ---
 
 ## 📊 Evaluation
@@ -161,7 +172,7 @@ python -m rag_eval.run --k 3 --min-recall 0.9   # exits 1 if recall@3 < 0.9 (CI 
 python -m pytest -q
 ```
 
-Results of the retrieval-strategy sweep (extractive reader, chunk size 120, overlap 20). "Dense" is an offline TF-IDF cosine stand-in (word + char 4-grams), not a learned embedding. Hybrid uses Reciprocal Rank Fusion (Cormack et al., SIGIR 2009, k=60):
+Results of the retrieval-strategy sweep (extractive reader, chunk size 140, overlap 20). "Dense" is an offline TF-IDF cosine stand-in (word + char 4-grams), not a learned embedding. Hybrid uses Reciprocal Rank Fusion (Cormack et al., SIGIR 2009, k=60):
 
 | Config | Recall@3 | MRR | Context precision@3 | Faithfulness | Answer accuracy |
 |---|---|---|---|---|---|
@@ -182,7 +193,7 @@ How to read these results:
 
 The easy corpus cannot rank strategies, so a harder variant is included. Each gold document gets a near-duplicate distractor ("Annex Point, a separate settlement near <city>") that names the city just as often but gives plausible wrong figures (+113 years, +4321 people). The questions are paraphrased ("When did X come into existence?", "How many residents live in X?"), so the only word they share with the answer sentence is the city name.
 
-`python -m rag_eval.run --corpus hard --k 1` (chunk size 120, overlap 20):
+`python -m rag_eval.run --corpus hard --k 1` (chunk size 140, overlap 20):
 
 | Config | Recall@1 | MRR | Context precision@1 | Faithfulness | Answer accuracy |
 |---|---|---|---|---|---|
@@ -198,6 +209,18 @@ How to read these results:
 - Faithfulness stays at 1.000 while accuracy falls to 0.400. The reader quotes the context faithfully, but that context is the wrong sentence or the distractor. This is the plausible-but-wrong failure: a faithfulness score alone would hide it.
 - The accuracy limit is mostly the reader, not retrieval. With paraphrased questions, a lexical reader cannot tell which sentence answers them. An LLM reader is the intended fix. It needs to be benchmarked with a mocked or recorded client.
 - This corpus is still synthetic and small. These figures do not predict production performance.
+
+**The ranking depends on chunk size.** The same command with other `--chunk-size` values (overlap 20):
+
+| Chunk size | Chunks | BM25 recall@1 | TF-IDF recall@1 | BM25 accuracy | TF-IDF accuracy |
+|---|---|---|---|---|---|
+| 100 | 301 | 1.000 | 1.000 | 0.170 | 0.500 |
+| 120 | 250 | 1.000 | 1.000 | 0.500 | 0.500 |
+| 140 (default) | 240 | 0.900 | 0.820 | 0.400 | 0.400 |
+| 160 | 192 | 0.500 | 0.160 | 0.080 | 0.080 |
+| 200 | 141 | 1.000 | 0.970 | 0.500 | 0.490 |
+
+Scores swing because the documents are short and share one template, so a small size change moves the same boundary in every document. Do not read the 140 row as a general BM25 advantage, or this table as chunk-size advice. The default was 120 until the chunker was fixed: the old chunker let "120" grow to 140, so 140 keeps the same chunk boundaries and reproduces the retrieval tables above exactly.
 
 ### Unanswerable questions and the score threshold
 
@@ -216,9 +239,9 @@ Hard corpus, k=3, mean over 10 random choices of removed cities. The threshold i
 |---|---|---|---|---|---|
 | BM25 | removed | 1.000 | 0.000 | 0.000 | 0.000 |
 | TF-IDF cosine | removed | 1.000 | 0.000 | 0.000 | 0.000 |
-| Hybrid RRF | removed | 0.998 | 0.000 | 0.000 | 0.000 |
-| BM25 | kept | 0.386 | 1.000 | 0.615 | 0.100 |
-| TF-IDF cosine | kept | 0.768 | 1.000 | 0.280 | 0.017 |
+| Hybrid RRF | removed | 0.999 | 0.000 | 0.000 | 0.000 |
+| BM25 | kept | 0.400 | 1.000 | 0.615 | 0.060 |
+| TF-IDF cosine | kept | 0.769 | 1.000 | 0.275 | 0.010 |
 | Hybrid RRF | kept | 0.450 | 1.000 | 1.000 | 0.000 |
 
 Threshold sweep for TF-IDF cosine with look-alikes kept (all cities, 10 draws pooled):
@@ -229,10 +252,10 @@ Threshold sweep for TF-IDF cosine with look-alikes kept (all cities, 10 draws po
 | 0.1 | 1.000 | 0.000 | 0.410 |
 | 0.5 | 1.000 | 0.000 | 0.410 |
 | 0.6 | 0.772 | 0.000 | 0.410 |
-| 0.62 | 0.398 | 0.002 | 0.408 |
-| 0.64 | 0.230 | 0.110 | 0.317 |
-| 0.66 | 0.230 | 0.478 | 0.102 |
-| 0.7 | 0.230 | 0.825 | 0.000 |
+| 0.62 | 0.398 | 0.000 | 0.410 |
+| 0.64 | 0.230 | 0.078 | 0.342 |
+| 0.66 | 0.230 | 0.438 | 0.113 |
+| 0.7 | 0.230 | 0.822 | 0.000 |
 | 0.8 | 0.000 | 1.000 | 0.000 |
 
 How to read these results:
@@ -247,7 +270,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the evaluation harness (including the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
+`python -m pytest -q` covers the chunker, the evaluation harness (including the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality.
 
 | Failure | Behaviour |
 |---|---|
