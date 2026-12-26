@@ -13,6 +13,7 @@ from openai import OpenAI
 
 from app.config import settings
 from app.schemas.document import ChatResponse, SourceReference
+from app.services.document_store import unready_document_ids
 from app.services.embedding_service import generate_embedding
 from app.services.pinecone_service import query_vectors
 from app.services.reranker_service import rerank
@@ -49,10 +50,15 @@ def _retrieve_context(question: str) -> tuple[str, list[SourceReference], list[d
     # Step 1: Generate query embedding (cached via LRU)
     query_embedding = generate_embedding(question)
 
-    # Step 2: Search for relevant chunks in Pinecone
+    # Step 2: Search for relevant chunks in Pinecone, leaving out documents that
+    # are not ready. Filtering inside the query (not afterwards) stops leftover
+    # vectors of a failed upload from using up the top_k slots.
+    # Pinecone accepts at most 10,000 values in $nin.
+    excluded_ids = unready_document_ids()
     matches = query_vectors(
         query_embedding=list(query_embedding),  # convert tuple back to list
         top_k=settings.top_k_results,
+        filter_dict={"document_id": {"$nin": excluded_ids}} if excluded_ids else None,
     )
 
     # Step 3: Filter by score threshold — skip low-relevance results

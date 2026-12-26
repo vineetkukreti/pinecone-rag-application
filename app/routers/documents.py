@@ -36,6 +36,41 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
 
 
+def _clean_up_failed_upload(db: Session, doc_id: str, vectors_sent: bool) -> bool:
+    """
+    Undo a failed upload: delete its vectors, then record the outcome.
+
+    The document ends as "error" if nothing is left in Pinecone, or as
+    "cleanup_failed" if the vectors could not be deleted. Deleting the document
+    through the API retries the vector deletion. Never raises, so the caller can
+    report the original error.
+
+    Returns:
+        True if no vectors were left behind.
+    """
+    cleaned = True
+    if vectors_sent:
+        try:
+            delete_vectors_by_document(doc_id)
+        except Exception:
+            logger.exception(f"Vectors of failed upload {doc_id} are still in Pinecone")
+            cleaned = False
+
+    try:
+        # A failed commit leaves the session unusable until it is rolled back.
+        db.rollback()
+        document = db.get(Document, doc_id)
+        if document is not None:
+            document.status = "error" if cleaned else "cleanup_failed"
+            db.commit()
+    except Exception:
+        # The document stays "processing", which also keeps it out of retrieval.
+        db.rollback()
+        logger.exception(f"Could not record the failure of upload {doc_id}")
+
+    return cleaned
+
+
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
@@ -89,6 +124,8 @@ async def upload_document(
     db.add(document)
     db.commit()
 
+    vectors_sent = False
+
     try:
         # ── Parse file content ────────────────────────────────
         extracted_text = parse_file(file_path, file.filename)
@@ -134,6 +171,8 @@ async def upload_document(
             chunk_models.append(chunk_model)
 
         # ── Upsert vectors to Pinecone ────────────────────────
+        # Set before the call: a batch can be stored even if the call fails.
+        vectors_sent = True
         upsert_vectors(vector_records)
 
         # ── Save chunks to SQLite ─────────────────────────────
@@ -141,29 +180,30 @@ async def upload_document(
         document.chunk_count = len(chunk_models)
         document.status = "ready"
         db.commit()
-        db.refresh(document)
-
-        logger.info(
-            f"Document '{file.filename}' processed successfully: "
-            f"{len(chunk_models)} chunks, {len(vector_records)} vectors"
-        )
-
-        return DocumentUploadResponse(
-            message=f"Document '{file.filename}' uploaded and processed successfully.",
-            document=DocumentResponse.model_validate(document),
-        )
 
     except Exception as e:
-        # Rollback on failure — mark document as error
-        document.status = "error"
-        db.commit()
         logger.exception(f"Failed to process document: {file.filename}")
-        raise HTTPException(status_code=500, detail=f"Document processing failed: {str(e)}")
+        detail = f"Document processing failed: {str(e)}"
+        if not _clean_up_failed_upload(db, doc_id, vectors_sent):
+            detail += " Some of its vectors could not be removed; delete the document to retry."
+        raise HTTPException(status_code=500, detail=detail)
 
     finally:
         # Clean up the temporary file
         if file_path.exists():
             file_path.unlink()
+
+    # Outside the try block: once committed, the document must not be cleaned up.
+    db.refresh(document)
+    logger.info(
+        f"Document '{file.filename}' processed successfully: "
+        f"{len(chunk_models)} chunks, {len(vector_records)} vectors"
+    )
+
+    return DocumentUploadResponse(
+        message=f"Document '{file.filename}' uploaded and processed successfully.",
+        document=DocumentResponse.model_validate(document),
+    )
 
 
 @router.get(
