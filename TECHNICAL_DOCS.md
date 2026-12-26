@@ -126,7 +126,7 @@
    ▼
 6. embedding_service.py: Generate embeddings
    │
-   ├─ Batch chunks (up to 2048 per API call)
+   ├─ Batch chunks (up to 2048 inputs and 300,000 UTF-8 bytes per API call)
    ├─ Call OpenAI embeddings API
    └─ Result: List of 1536-dim vectors
    │
@@ -453,7 +453,7 @@ Response:
 ## Performance Considerations
 
 ### Embedding Generation
-- **Batch size:** Up to 2048 texts per API call
+- **Batch size:** Up to 2048 texts and 300,000 UTF-8 bytes per API call. OpenAI's limit is 300,000 tokens; a token is at least one byte, so the byte count can never underestimate it
 - **Cost:** ~$0.00002 per 1K tokens (text-embedding-3-small)
 - **Speed:** ~1-2 seconds for 50 chunks
 
