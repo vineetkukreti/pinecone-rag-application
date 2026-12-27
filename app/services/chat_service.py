@@ -1,7 +1,7 @@
 """
 Chat service — orchestrates RAG query pipeline.
 
-Handles the full flow: query embedding → vector search → context assembly → LLM response.
+Handles the full flow: follow-up rewriting → query embedding → vector search → context assembly → LLM response.
 Supports both blocking and streaming (SSE) response modes for fast perceived latency.
 """
 
@@ -12,9 +12,10 @@ from collections.abc import Generator
 from openai import OpenAI
 
 from app.config import settings
-from app.schemas.document import ChatResponse, SourceReference
+from app.schemas.document import ChatResponse, ChatTurn, SourceReference
 from app.services.embedding_service import generate_embedding
 from app.services.pinecone_service import query_vectors
+from app.services.question_rewriter import to_standalone_question
 from app.services.reranker_service import rerank
 from app.utils.helpers import timed
 
@@ -106,25 +107,30 @@ Please provide a comprehensive answer based on the context above."""
 
 
 @timed
-def process_query(question: str) -> ChatResponse:
+def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatResponse:
     """
     Process a user's question using the full RAG pipeline (blocking mode).
 
     Steps:
-        1. Generate embedding for the question.
-        2. Search Pinecone for relevant document chunks.
-        3. Build context from retrieved chunks.
-        4. Send context + question to GPT for answer generation.
+        1. If there are earlier turns, rewrite the question to stand alone.
+        2. Generate embedding for the question.
+        3. Search Pinecone for relevant document chunks.
+        4. Build context from retrieved chunks.
+        5. Send context + question to GPT for answer generation.
 
     Args:
         question: The user's question string.
+        history: Earlier turns, oldest first, used only to understand a follow-up.
 
     Returns:
         ChatResponse with generated answer and source references.
     """
     logger.info(f"Processing query: '{question[:100]}...'")
 
-    context, sources, matches = _retrieve_context(question)
+    standalone = to_standalone_question(question, history or [])
+    rewritten = standalone if standalone != question else None
+
+    context, sources, matches = _retrieve_context(standalone)
 
     if not matches:
         return ChatResponse(
@@ -132,9 +138,10 @@ def process_query(question: str) -> ChatResponse:
                    "Please make sure you've uploaded documents related to your question.",
             sources=[],
             tokens_used=0,
+            rewritten_question=rewritten,
         )
 
-    user_message = _build_user_message(question, context)
+    user_message = _build_user_message(standalone, context)
 
     try:
         response = _client.chat.completions.create(
@@ -158,6 +165,7 @@ def process_query(question: str) -> ChatResponse:
             answer=answer,
             sources=sources,
             tokens_used=tokens_used,
+            rewritten_question=rewritten,
         )
 
     except Exception as e:
@@ -165,28 +173,36 @@ def process_query(question: str) -> ChatResponse:
         raise RuntimeError(f"Chat completion failed: {str(e)}") from e
 
 
-def process_query_stream(question: str) -> Generator[str, None, None]:
+def process_query_stream(
+    question: str, history: list[ChatTurn] | None = None
+) -> Generator[str, None, None]:
     """
     Process a user's question using SSE streaming for instant token display.
 
     Yields Server-Sent Event (SSE) formatted strings:
-        - "data: {"type": "sources", "sources": [...]}\n\n"  (sent first)
+        - "data: {"type": "rewrite", "question": "..."}\n\n" (only if rewritten)
+        - "data: {"type": "sources", "sources": [...]}\n\n"  (before the answer)
         - "data: {"type": "token", "content": "..."}\n\n"    (each token)
         - "data: {"type": "done", "tokens_used": N}\n\n"     (final event)
         - "data: {"type": "error", "message": "..."}\n\n"    (on error)
 
     Args:
         question: The user's question string.
+        history: Earlier turns, oldest first, used only to understand a follow-up.
 
     Yields:
         SSE-formatted event strings.
     """
     logger.info(f"Processing streaming query: '{question[:100]}...'")
 
+    standalone = to_standalone_question(question, history or [])
+    if standalone != question:
+        yield _sse_event({"type": "rewrite", "question": standalone})
+
     # The HTTP 200 is already sent by the time this generator runs, so a
     # retrieval failure can only reach the client as an SSE error event.
     try:
-        context, sources, matches = _retrieve_context(question)
+        context, sources, matches = _retrieve_context(standalone)
     except Exception as e:
         logger.exception("Retrieval failed during streaming query")
         yield _sse_event({"type": "error", "message": str(e)})
@@ -207,7 +223,7 @@ def process_query_stream(question: str) -> Generator[str, None, None]:
         "sources": [s.model_dump() for s in sources],
     })
 
-    user_message = _build_user_message(question, context)
+    user_message = _build_user_message(standalone, context)
 
     try:
         stream = _client.chat.completions.create(

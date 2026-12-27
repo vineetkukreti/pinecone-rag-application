@@ -17,6 +17,7 @@ A production-grade **Retrieval-Augmented Generation (RAG)** chatbot built with *
 - **Semantic search**: Pinecone vector similarity search with cosine distance
 - **Reranking**: Cohere reranker (`rerank-english-v3.0`) re-orders retrieved chunks; optional, falls back to vector-search order
 - **AI-powered responses**: GPT-4o-mini generates answers with source references
+- **Follow-up questions**: "And how long does it last?" is rewritten into a question that stands alone before searching, and the page shows the rewrite
 - **Document management**: Upload, view, and delete documents (cascading to vector DB)
 - **Modern dark UI**: Glassmorphism design with animations and responsive layout
 - **Health monitoring**: Real-time Pinecone connection status and stats
@@ -111,6 +112,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
 │   │   ├── reranker_service.py   # Cohere reranking
+│   │   ├── question_rewriter.py  # Makes follow-up questions stand alone
 │   │   └── chat_service.py       # RAG pipeline orchestration
 │   └── utils/helpers.py          # Shared utilities
 ├── static/                       # Frontend (HTML/CSS/JS)
@@ -144,6 +146,24 @@ Interactive API docs available at [http://localhost:8000/docs](http://localhost:
 4. **Store** → Vectors are stored in Pinecone with metadata
 5. **Query** → User question is embedded and matched against stored vectors
 6. **Generate** → Top matching chunks form context for GPT to generate an answer
+
+### Follow-up questions
+
+The server keeps no conversation state. The client sends earlier turns with each question, oldest first:
+
+```json
+{
+  "question": "And how long does it last?",
+  "history": [{"question": "What does Plan B cost?", "answer": "Plan B costs 40 euros."}]
+}
+```
+
+- **With history**, one extra GPT-4o-mini call rewrites the question using the last 3 turns. The rewrite is what gets embedded, searched, reranked and answered.
+- **Without history**, that call is skipped, so a first question costs the same as before.
+- **You can see the rewrite.** `/query` returns it as `rewritten_question` and `/stream` sends a `rewrite` event first. The page shows it as "Searched for: …", so a wrong guess is visible. If the question came back unchanged, nothing is shown.
+- **Earlier answers are not evidence.** They help to understand the question, but the answering model only gets the retrieved chunks.
+
+`history` is optional, so existing clients keep working. The page forgets the conversation when it is reloaded.
 
 ### Chunking guarantees
 
@@ -306,6 +326,32 @@ How to read these results:
 - These thresholds do **not** transfer to production, where `score_threshold = 0.1` applies to OpenAI embedding similarities. That value is still untested and was left unchanged. Testing it needs a paid run with real embeddings.
 - The 1.000 and 0.000 "no gate" rates partly reflect the extractive reader, which answers whenever a sentence shares a word with the question. An LLM told to use only the context may refuse some of these. The questions are also templated, so scores take few distinct values and small differences mean little.
 
+### Follow-up questions: what should be searched for?
+
+`rag_eval/follow_up.py` runs 20 two-turn conversations. In 10, the second turn refers back to the city ("And how many people live there?"). In 5, it names a new city but leaves out what is asked ("What about Velumbar?"). In 5, it is a complete question about a new city.
+
+```bash
+python -m rag_eval.follow_up          # offline
+python -m rag_eval.follow_up --live   # adds the app's own rewriter; 20 paid OpenAI calls
+```
+
+BM25, easy corpus, k=1:
+
+| Search text | Recall@1, refers back (10) | Recall@1, incomplete (5) | Recall@1, new topic (5) | Answer accuracy | Old city searched after a change of city |
+|---|---|---|---|---|---|
+| Follow-up as typed (old behaviour) | 0.00 | 1.00 | 1.00 | 0.30 | 0.00 |
+| Earlier question added | 1.00 | 0.00 | 0.40 | 0.25 | 1.00 |
+| Earlier question and answer added | 1.00 | 0.00 | 0.00 | 0.00 | 1.00 |
+| Standalone rewrite, written by hand | 1.00 | 1.00 | 1.00 | 0.55 | 0.00 |
+
+How to read these results:
+- **The rewrites in this table were written by hand.** They show what a correct rewrite is worth, not how often GPT-4o-mini writes one. That needs `--live`, which has not been run. It prints every rewrite so they can be checked.
+- Pasting the earlier turn in front fixes questions that refer back, but breaks changes of topic: the search goes to the old city. Neither simple option handles both.
+- Recall alone hides the incomplete questions. "What about Velumbar?" finds the right document as typed, but the reader cannot tell what was asked.
+- At k=3 the hand-written rewrite reaches 1.00 recall and 1.00 accuracy. Pasting reaches 1.00 recall too, but its accuracy is 0.15 or lower. Part of that is the lexical reader, which likes to quote the old city; an LLM might cope better.
+- The rewrite does not win everywhere. On `--corpus hard` at k=1 it scores 0.50 on questions that refer back, against 0.80 to 1.00 for pasting, because look-alike documents take the top spot. At k=3 it is back to 1.00.
+- There are only 20 templated conversations, so one conversation moves a 5-question column by 0.20. Small gaps mean nothing.
+
 ---
 
 ## 🧪 Tests and failure behaviour
@@ -318,9 +364,10 @@ How to read these results:
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
 | A document is too large for one embedding request (OpenAI allows 2,048 inputs and 300,000 tokens) | It is split over several requests. Size is counted in UTF-8 bytes, which can never underestimate tokens, so plain English takes about four times the minimum number of requests. |
 | OpenAI returns fewer or more embeddings than chunks sent | The upload fails with HTTP 500 instead of silently dropping chunks. |
-| No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no LLM call. |
+| Rewriting a follow-up fails, times out (10 s per attempt) or returns something unusable | The question is searched as typed and a warning is logged. |
+| No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no call to write an answer. |
 
-`tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
+`tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It also checks which earlier turns the page sends with a follow-up. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
 
 ---
 

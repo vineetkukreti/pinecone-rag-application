@@ -62,6 +62,17 @@
         result.sourceName = one('.source-doc-name').textContent;
         result.sourcePreview = one('.source-preview').textContent;
 
+        // Follow-ups: the page must send the answered turns, and only those.
+        const ask = async (text) => {
+            await until(() => !state.isChatting, 'the previous answer');
+            one('#chat-input').value = text;
+            one('#chat-form').dispatchEvent(new Event('submit', { cancelable: true }));
+            await until(() => !state.isChatting, `an answer to ${text}`);
+        };
+        for (const text of ['streamed', 'broken', 'blocking', 'fourth', 'fifth']) await ask(text);
+        result.rewrites = all('.message-rewrite').map((e) => e.textContent);
+        result.rewriteElements = all('.message-rewrite .rewrite-text *').length;
+
         // Everything so far must have worked without touching the policy.
         result.violations = [...violations];
         result.pwned = Boolean(window.pwned);

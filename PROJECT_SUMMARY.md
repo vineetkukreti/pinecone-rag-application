@@ -250,7 +250,7 @@ Every AI response includes:
 - [ ] Re-ranking with cross-encoder
 - [ ] Fine-tuned embeddings for domain-specific content
 - [ ] Streaming responses (SSE)
-- [ ] Conversation memory (multi-turn chat)
+- [x] Follow-up questions (rewritten to stand alone; history is sent by the client)
 
 ---
 

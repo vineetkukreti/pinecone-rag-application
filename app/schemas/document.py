@@ -50,14 +50,30 @@ class DocumentDeleteResponse(BaseModel):
 # ─── Chat Schemas ────────────────────────────────────────────────
 
 
+MAX_QUESTION_CHARS = 2000
+
+
+class ChatTurn(BaseModel):
+    """One earlier question and the answer it received."""
+
+    question: str = Field(..., min_length=1, max_length=MAX_QUESTION_CHARS)
+    answer: str = Field(..., max_length=20_000)
+
+
 class ChatRequest(BaseModel):
     """Schema for incoming chat/query requests."""
 
     question: str = Field(
         ...,
         min_length=1,
-        max_length=2000,
+        max_length=MAX_QUESTION_CHARS,
         description="The question to ask against uploaded documents.",
+    )
+    history: list[ChatTurn] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Earlier turns, oldest first, used only to understand a follow-up "
+                    "question. The server keeps no conversation state.",
     )
 
 
@@ -75,7 +91,14 @@ class ChatResponse(BaseModel):
 
     answer: str
     sources: list[SourceReference]
-    tokens_used: int | None = None
+    tokens_used: int | None = Field(
+        None, description="Tokens used to write the answer. Excludes rewriting a follow-up."
+    )
+    rewritten_question: str | None = Field(
+        None,
+        description="The question that was searched for and answered, if it differs from "
+                    "the one sent.",
+    )
 
 
 # ─── Health Check ────────────────────────────────────────────────

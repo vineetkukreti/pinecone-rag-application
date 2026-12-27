@@ -31,7 +31,7 @@ def ask_question(request: ChatRequest):
     For faster perceived latency, use the /stream endpoint instead.
     """
     try:
-        response = process_query(request.question)
+        response = process_query(request.question, request.history)
         return response
     except RuntimeError as e:
         logger.exception("Query processing failed")
@@ -53,14 +53,15 @@ def ask_question_stream(request: ChatRequest):
     near-instant first-token latency instead of waiting for the full response.
 
     SSE event types:
-    - `sources`: Source references (sent first)
+    - `rewrite`: The standalone question searched for (only if a follow-up was rewritten)
+    - `sources`: Source references (sent before the answer)
     - `token`: Individual token content
     - `done`: Stream complete
     - `error`: Error occurred
     """
     try:
         return StreamingResponse(
-            process_query_stream(request.question),
+            process_query_stream(request.question, request.history),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

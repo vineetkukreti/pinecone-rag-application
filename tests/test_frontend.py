@@ -1,4 +1,4 @@
-"""Browser test for the frontend: file names are data, never markup or code.
+"""Browser tests for the frontend: untrusted text is never markup, and follow-ups carry history.
 
 Serves the real ``static/`` files next to a stub API and drives them in headless
 Chromium, because only a real HTML parser shows how a quote in a file name is
@@ -69,7 +69,7 @@ def _document(index, filename):
     }
 
 
-def _make_handler(documents, deleted, results):
+def _make_handler(documents, deleted, results, chats):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -112,6 +112,15 @@ def _make_handler(documents, deleted, results):
             if self.path == "/test/result":
                 results.put(json.loads(body))
                 self.reply({})
+                return
+            request = json.loads(body)
+            chats.append((self.path, request))
+            if request["question"] == "broken":
+                self.reply({"detail": "stub failure"}, status=500)
+            elif self.path == "/api/chat/query":
+                self.reply({"answer": "blocking answer", "sources": [], "rewritten_question": HOSTILE})
+            elif request["question"] == "blocking":
+                self.reply({"detail": "no streaming"}, status=500)
             elif self.path == "/api/chat/stream":
                 source = {
                     "document_name": HOSTILE,
@@ -119,7 +128,8 @@ def _make_handler(documents, deleted, results):
                     "relevance_score": 0.9,
                     "text_preview": HOSTILE,
                 }
-                events = [
+                events = [{"type": "rewrite", "question": HOSTILE}] if request["history"] else []
+                events += [
                     {"type": "sources", "sources": [source]},
                     {"type": "token", "content": HOSTILE},
                     {"type": "done"},
@@ -134,14 +144,15 @@ def _make_handler(documents, deleted, results):
 
 @pytest.fixture(scope="module")
 def session(tmp_path_factory):
-    """One scripted visit to the page: (what the page saw, ids the API was asked to delete)."""
+    """One scripted visit: (what the page saw, ids asked to be deleted, chat requests sent)."""
     browser = _find_browser()
     if not browser:
         pytest.skip("no Chromium-based browser found; set RAG_TEST_BROWSER")
 
     documents = [_document(i, name) for i, name in enumerate(FILENAMES)]
-    deleted, results = [], queue.Queue()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(documents, deleted, results))
+    deleted, chats, results = [], [], queue.Queue()
+    handler = _make_handler(documents, deleted, results, chats)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     log_path = tmp_path_factory.mktemp("browser") / "browser.log"
@@ -171,18 +182,18 @@ def session(tmp_path_factory):
             server.server_close()
 
     assert "failure" not in result, result
-    return result, deleted
+    return result, deleted, chats
 
 
 def test_file_names_are_shown_exactly(session):
-    result, _ = session
+    result, _, _ = session
     assert [c["text"] for c in result["cards"]] == FILENAMES
     assert [c["title"] for c in result["cards"]] == FILENAMES
     assert [c["label"] for c in result["cards"]] == [f"Delete {name}" for name in FILENAMES]
 
 
 def test_every_document_can_be_deleted_from_the_ui(session):
-    result, deleted = session
+    result, deleted, _ = session
     expected = [f"doc-{i}" for i in range(len(FILENAMES))]
     assert deleted == expected
     assert [d["id"] for d in result["deletions"]] == expected
@@ -191,7 +202,7 @@ def test_every_document_can_be_deleted_from_the_ui(session):
 
 
 def test_names_and_answers_cannot_add_markup_or_code(session):
-    result, _ = session
+    result, _, _ = session
     assert result["pwned"] is False
     # A name must not be able to add attributes to the button either.
     assert {tuple(c["attributes"]) for c in result["cards"]} == {("aria-label", "class", "title")}
@@ -201,8 +212,33 @@ def test_names_and_answers_cannot_add_markup_or_code(session):
 
 
 def test_content_security_policy_blocks_inline_code_but_not_the_app(session):
-    result, _ = session
+    result, _, _ = session
     assert result["errors"] == []
     assert result["violations"] == []
     assert result["notificationClosed"] is True
     assert result["inlineHandlerRan"] is False
+
+
+def test_follow_ups_send_the_answered_turns(session):
+    _, _, chats = session
+    streamed = {r["question"]: r["history"] for path, r in chats if path.endswith("/stream")}
+    asked = {q: [turn["question"] for turn in history] for q, history in streamed.items()}
+    assert asked == {
+        "question": [],
+        "streamed": ["question"],
+        "broken": ["question", "streamed"],
+        "blocking": ["question", "streamed"],  # the failed question is left out
+        "fourth": ["question", "streamed", "blocking"],
+        "fifth": ["streamed", "blocking", "fourth"],  # only the last three
+    }
+    assert [turn["answer"] for turn in streamed["fourth"]] == [HOSTILE, HOSTILE, "blocking answer"]
+    # The blocking fallback sends the same history as the stream it replaces.
+    fallback = {r["question"]: r["history"] for path, r in chats if path.endswith("/query")}
+    assert fallback == {q: streamed[q] for q in ("broken", "blocking")}
+
+
+def test_rewritten_question_is_shown_as_text(session):
+    result, _, _ = session
+    # streamed, blocking, fourth and fifth; not the first question or the failed one
+    assert result["rewrites"] == [f"Searched for: {HOSTILE}"] * 4
+    assert result["rewriteElements"] == 0

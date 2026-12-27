@@ -170,7 +170,14 @@
 1. User types question: "What are the key findings?"
    │
    ▼
-2. Frontend: POST /api/chat/query { question: "..." }
+2. Frontend: POST /api/chat/query { question: "...", history: [...] }
+   │
+   ▼
+   question_rewriter.py: only if history is not empty
+   │
+   ├─ Ask GPT-4o-mini for a version that stands alone
+   ├─ Use it in place of the question in every step below
+   └─ On failure: keep the question as typed
    │
    ▼
 3. embedding_service.py: Generate query embedding
@@ -430,7 +437,8 @@ Response:
 ```json
 POST /api/chat/query
 {
-  "question": "What are the key findings?"
+  "question": "What are the key findings?",
+  "history": []
 }
 
 Response:
@@ -444,7 +452,8 @@ Response:
       "text_preview": "The quarterly results show significant growth..."
     }
   ],
-  "tokens_used": 456
+  "tokens_used": 456,
+  "rewritten_question": null
 }
 ```
 

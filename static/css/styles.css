@@ -683,6 +683,13 @@ body {
     border-bottom-left-radius: var(--space-xs);
 }
 
+/* How a follow-up question was understood */
+.message-rewrite {
+    margin-bottom: var(--space-sm);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+}
+
 /* Source references in AI messages */
 .message-sources {
     margin-top: var(--space-md);
