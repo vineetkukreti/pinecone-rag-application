@@ -40,7 +40,7 @@ Frontend (HTML/CSS/JS) → FastAPI Backend → Services Layer
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.11, 3.12 or 3.13
 - OpenAI API key
 - Pinecone API key
 - **uv** (recommended) or pip
@@ -68,13 +68,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 **Option 2: Manual setup with uv**
 ```bash
-# Create venv and install dependencies
-uv venv
-source .venv/bin/activate
-uv pip install -r requirements.txt
-
-# Start server
-uvicorn main:app --reload --port 8000
+uv sync   # creates .venv from uv.lock
+uv run uvicorn main:app --reload --port 8000
 ```
 
 **Option 3: Traditional pip (slower)**
@@ -90,6 +85,17 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 **Note:** The frontend and backend run on the **same port (8000)** — FastAPI serves both the API endpoints and the static HTML/CSS/JS files.
 
 **Why uv?** It's 10-100x faster than pip for installing packages!
+
+### Changing a dependency
+
+Every option above installs the same versions. They are chosen in `uv.lock`, and `requirements.txt` is generated from it, so don't edit `requirements.txt` by hand. Edit `pyproject.toml`, then run:
+
+```bash
+uv lock
+uv export -q --locked --no-hashes --no-emit-project --no-annotate -o requirements.txt
+```
+
+`tests/test_dependencies.py` fails if the two files disagree. CI (`.github/workflows/ci.yml`) also installs the app from scratch with pip and with uv on each supported Python version, imports it and runs the tests.
 
 ---
 
@@ -310,7 +316,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called.
+`python -m pytest -q` (install `pytest` first, or run `uv sync --extra dev`) covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called.
 
 | Failure | Behaviour |
 |---|---|
