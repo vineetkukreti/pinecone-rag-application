@@ -62,7 +62,7 @@ A **production-grade RAG (Retrieval-Augmented Generation) chatbot** that allows 
 pinecone-rag-application/
 ├── .env                          # API keys (configured)
 ├── .gitignore                    # Git ignore rules
-├── requirements.txt              # Python dependencies
+├── requirements.txt              # Generated from uv.lock
 ├── README.md                     # Documentation
 ├── start.sh                      # Startup script ⭐
 ├── main.py                       # FastAPI entry point

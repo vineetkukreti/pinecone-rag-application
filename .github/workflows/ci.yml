@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.8"
+  # The clients are built at import time and only need non-empty keys.
+  # Nothing in this workflow calls a paid API.
+  OPENAI_API_KEY: not-a-real-key
+  PINECONE_API_KEY: not-a-real-key
+
+jobs:
+  requirements-in-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install "uv==$UV_VERSION"
+      - name: requirements.txt matches uv.lock, and uv.lock matches pyproject.toml
+        run: |
+          uv export -q --locked --no-hashes --no-emit-project --no-annotate -o requirements.txt
+          git diff --exit-code requirements.txt
+
+  # Install each way the README describes, from scratch, then start the app.
+  install:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [pip, uv]
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install with pip
+        if: matrix.route == 'pip'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - name: Install with uv
+        if: matrix.route == 'uv'
+        run: |
+          pipx install "uv==$UV_VERSION"
+          uv sync --locked --python "${{ matrix.python }}"
+      # Before pytest is added, so a missing runtime dependency cannot hide.
+      - name: Import the app
+        run: .venv/bin/python -c "import main"
+      - name: Install pytest
+        run: |
+          if [ "${{ matrix.route }}" = uv ]; then
+            uv sync --locked --python "${{ matrix.python }}" --extra dev
+          else
+            .venv/bin/pip install "pytest>=8"
+          fi
+      - run: .venv/bin/python -m pytest -q
