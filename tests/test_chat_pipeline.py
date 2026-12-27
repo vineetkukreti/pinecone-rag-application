@@ -12,7 +12,13 @@ from types import ModuleType, SimpleNamespace as NS
 
 import pytest
 
-SERVICES = ("embedding_service", "pinecone_service", "reranker_service", "chat_service")
+SERVICES = (
+    "embedding_service",
+    "pinecone_service",
+    "reranker_service",
+    "question_rewriter",
+    "chat_service",
+)
 
 
 class FakeVendors:
@@ -23,8 +29,12 @@ class FakeVendors:
         self.rerank_order = [3, 0, 1]
         self.embed_error = self.query_error = self.rerank_error = self.chat_error = None
         self.chat_calls, self.rerank_calls, self.cohere_clients = [], [], []
+        self.rewrite = ("standalone question", "stop")  # reply text, finish reason
+        self.rewrite_error = None
+        self.rewrite_calls, self.embedded = [], []
 
     def embed(self, **kwargs):
+        self.embedded.append(kwargs["input"])
         if self.embed_error:
             raise self.embed_error
         return NS(data=[NS(embedding=[0.1, 0.2], index=0)])
@@ -42,12 +52,21 @@ class FakeVendors:
         return NS(results=[NS(index=i, relevance_score=0.99 - n / 10) for n, i in enumerate(order)])
 
     def chat(self, **kwargs):
+        if "search engine" in kwargs["messages"][0]["content"]:
+            return self.rewrite_reply(**kwargs)
         self.chat_calls.append(kwargs)
         if self.chat_error:
             raise self.chat_error
         if kwargs.get("stream"):
             return iter([NS(choices=[NS(delta=NS(content=t))]) for t in ("Hel", None, "lo")])
         return NS(choices=[NS(message=NS(content="Hello"))], usage=NS(total_tokens=7))
+
+    def rewrite_reply(self, **kwargs):
+        self.rewrite_calls.append(kwargs)
+        if self.rewrite_error:
+            raise self.rewrite_error
+        text, reason = self.rewrite
+        return NS(choices=[NS(message=NS(content=text), finish_reason=reason)])
 
     def cohere_client(self, **kwargs):
         self.cohere_clients.append(kwargs)

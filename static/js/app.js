@@ -23,6 +23,11 @@ const API = {
     health: '/api/health',
 };
 
+// Earlier turns sent with each question. The server uses no more than this
+// (history_turns and history_answer_chars in app/config.py).
+const HISTORY_TURNS = 3;
+const HISTORY_ANSWER_CHARS = 2000;
+
 // File type icons mapping
 const FILE_ICONS = {
     txt: '📝',
@@ -76,6 +81,7 @@ const state = {
     pendingDeleteId: null,
     isUploading: false,
     isChatting: false,
+    history: [], // answered turns, oldest first: { question, answer }
 };
 
 
@@ -405,9 +411,13 @@ async function sendMessage(question) {
     // Show typing indicator
     const typingId = showTypingIndicator();
 
+    // Earlier turns let the server work out what a follow-up refers to
+    const history = state.history.slice(-HISTORY_TURNS);
+    let answer = null;
+
     try {
         // Try streaming endpoint first for faster perceived response
-        await sendMessageStreaming(question, typingId);
+        answer = await sendMessageStreaming(question, history, typingId);
     } catch (streamError) {
         console.warn('Streaming failed, falling back to blocking mode:', streamError);
         // Fallback to blocking endpoint
@@ -415,7 +425,7 @@ async function sendMessage(question) {
             const response = await fetch(API.chat.query, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ question }),
+                body: JSON.stringify({ question, history }),
             });
 
             removeTypingIndicator(typingId);
@@ -426,13 +436,18 @@ async function sendMessage(question) {
             }
 
             const data = await response.json();
-            appendMessage('assistant', data.answer, data.sources);
+            appendMessage('assistant', data.answer, data.sources, data.rewritten_question);
+            answer = data.answer;
         } catch (fallbackError) {
             removeTypingIndicator(typingId);
             console.error('Chat error:', fallbackError);
             appendMessage('assistant', `Sorry, I encountered an error: ${fallbackError.message}. Please try again.`);
         }
     } finally {
+        // Failed questions are left out, so an error message is never treated as an answer
+        if (answer) {
+            state.history.push({ question, answer: answer.slice(0, HISTORY_ANSWER_CHARS) });
+        }
         state.isChatting = false;
         elements.sendBtn.disabled = elements.chatInput.value.trim().length === 0;
 
@@ -450,12 +465,13 @@ async function sendMessage(question) {
 /**
  * Send a message using the SSE streaming endpoint.
  * Tokens appear progressively in the chat bubble as they arrive.
+ * Returns the full answer text.
  */
-async function sendMessageStreaming(question, typingId) {
+async function sendMessageStreaming(question, history, typingId) {
     const response = await fetch(API.chat.stream, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, history }),
     });
 
     if (!response.ok) {
@@ -506,7 +522,9 @@ async function sendMessageStreaming(question, typingId) {
             try {
                 const data = JSON.parse(dataLine.slice(6));
 
-                if (data.type === 'sources') {
+                if (data.type === 'rewrite') {
+                    textSpan.insertAdjacentHTML('beforebegin', buildRewriteHtml(data.question));
+                } else if (data.type === 'sources') {
                     sources = data.sources || [];
                 } else if (data.type === 'token') {
                     fullAnswer += data.content;
@@ -532,6 +550,16 @@ async function sendMessageStreaming(question, typingId) {
         contentDiv.insertAdjacentHTML('beforeend', sourcesHtml);
         scrollToBottom();
     }
+
+    return fullAnswer;
+}
+
+/**
+ * Show how a follow-up was understood, so a wrong guess is visible to the user.
+ */
+function buildRewriteHtml(rewrittenQuestion) {
+    if (!rewrittenQuestion) return '';
+    return `<div class="message-rewrite">Searched for: <span class="rewrite-text">${escapeHtml(rewrittenQuestion)}</span></div>`;
 }
 
 /**
@@ -559,7 +587,7 @@ function buildSourcesHtml(sources) {
     `;
 }
 
-function appendMessage(role, content, sources = []) {
+function appendMessage(role, content, sources = [], rewrittenQuestion = null) {
     const messageDiv = document.createElement('div');
     messageDiv.className = `chat-message ${role}`;
 
@@ -574,6 +602,7 @@ function appendMessage(role, content, sources = []) {
     messageDiv.innerHTML = `
         <div class="message-avatar ${avatarClass}">${avatarEmoji}</div>
         <div class="message-content">
+            ${buildRewriteHtml(rewrittenQuestion)}
             ${formattedContent}
             ${sourcesHtml}
         </div>

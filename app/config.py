@@ -46,6 +46,12 @@ class Settings:
     rerank_top_n: int = 3  # keep top N after reranking
     rerank_timeout_seconds: float = 10.0  # then fall back to vector order
 
+    # Follow-up questions: earlier turns are used to make a question stand alone
+    history_turns: int = 3  # most recent turns shown to the rewriter
+    history_answer_chars: int = 2000  # of each earlier answer
+    rewrite_max_tokens: int = 512
+    rewrite_timeout_seconds: float = 10.0  # then use the question as typed
+
     # Streaming
     stream_enabled: bool = True
 
