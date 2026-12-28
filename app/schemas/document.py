@@ -99,6 +99,11 @@ class ChatResponse(BaseModel):
         description="The question that was searched for and answered, if it differs from "
                     "the one sent.",
     )
+    unlisted_files: list[str] = Field(
+        default_factory=list,
+        description="File names in the answer that are not among the sources. A document may "
+                    "mention another file, so this is a prompt to check, not proof of an error.",
+    )
 
 
 # ─── Health Check ────────────────────────────────────────────────

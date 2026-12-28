@@ -690,6 +690,13 @@ body {
     color: var(--color-text-muted);
 }
 
+/* File names in the answer that are not among its sources */
+.message-unlisted {
+    margin-top: var(--space-sm);
+    font-size: var(--font-size-xs);
+    color: var(--color-warning);
+}
+
 /* Source references in AI messages */
 .message-sources {
     margin-top: var(--space-md);

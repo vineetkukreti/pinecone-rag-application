@@ -118,7 +118,12 @@ def _make_handler(documents, deleted, results, chats):
             if request["question"] == "broken":
                 self.reply({"detail": "stub failure"}, status=500)
             elif self.path == "/api/chat/query":
-                self.reply({"answer": "blocking answer", "sources": [], "rewritten_question": HOSTILE})
+                self.reply({
+                    "answer": "blocking answer",
+                    "sources": [],
+                    "rewritten_question": HOSTILE,
+                    "unlisted_files": [HOSTILE],
+                })
             elif request["question"] == "blocking":
                 self.reply({"detail": "no streaming"}, status=500)
             elif self.path == "/api/chat/stream":
@@ -132,6 +137,8 @@ def _make_handler(documents, deleted, results, chats):
                 events += [
                     {"type": "sources", "sources": [source]},
                     {"type": "token", "content": HOSTILE},
+                    *([{"type": "unlisted_files", "names": [HOSTILE, "b.pdf"]}]
+                      if request["question"] == "streamed" else []),
                     {"type": "done"},
                 ]
                 stream = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
@@ -242,3 +249,10 @@ def test_rewritten_question_is_shown_as_text(session):
     # streamed, blocking, fourth and fifth; not the first question or the failed one
     assert result["rewrites"] == [f"Searched for: {HOSTILE}"] * 4
     assert result["rewriteElements"] == 0
+
+
+def test_files_that_are_not_sources_are_shown_as_text(session):
+    result, _, _ = session
+    # Only the streamed and the blocking answer report any.
+    assert result["unlisted"] == [f"{HOSTILE}, b.pdf", HOSTILE]
+    assert result["unlistedElements"] == 0

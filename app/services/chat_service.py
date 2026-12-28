@@ -13,6 +13,7 @@ from openai import OpenAI
 
 from app.config import settings
 from app.schemas.document import ChatResponse, ChatTurn, SourceReference
+from app.services.answer_prompt import build_messages, find_unlisted_files
 from app.services.embedding_service import generate_embedding
 from app.services.pinecone_service import query_vectors
 from app.services.question_rewriter import to_standalone_question
@@ -24,28 +25,14 @@ logger = logging.getLogger(__name__)
 # Initialize OpenAI client for chat completions
 _client = OpenAI(api_key=settings.openai_api_key)
 
-# System prompt for the RAG chatbot
-SYSTEM_PROMPT = """You are an intelligent document assistant. Your role is to answer 
-questions ONLY based on the provided context from uploaded documents.
-
-Rules:
-1. Answer ONLY using information found in the provided context.
-2. If the context doesn't contain enough information, say so clearly.
-3. When referencing information, mention which document it came from.
-4. Be concise, accurate, and well-structured in your responses.
-5. Use bullet points or numbered lists when appropriate.
-6. Do NOT make up information that is not in the context.
-7. If asked about something completely unrelated to the documents, politely redirect 
-   the user to ask about their uploaded documents."""
-
 
 @timed
-def _retrieve_context(question: str) -> tuple[str, list[SourceReference], list[dict]]:
+def _retrieve_context(question: str) -> tuple[list[SourceReference], list[dict]]:
     """
-    Shared retrieval logic: embed the question, search Pinecone, build context.
+    Shared retrieval logic: embed the question, search Pinecone, rerank.
 
     Returns:
-        Tuple of (context_string, source_references, raw_matches).
+        Tuple of (source_references, matches), both in the order shown to the model.
     """
     # Step 1: Generate query embedding (cached via LRU)
     query_embedding = generate_embedding(question)
@@ -62,13 +49,12 @@ def _retrieve_context(question: str) -> tuple[str, list[SourceReference], list[d
     ]
 
     if not filtered_matches:
-        return "", [], []
+        return [], []
 
     # Step 4: Rerank using cross-encoder for more accurate relevance scoring
     reranked_matches = rerank(question, filtered_matches)
 
-    # Step 5: Build context from reranked matches
-    context_parts = []
+    # Step 5: Describe each match for the user
     sources = []
 
     for match in reranked_matches:
@@ -78,10 +64,6 @@ def _retrieve_context(question: str) -> tuple[str, list[SourceReference], list[d
         chunk_index = metadata.get("chunk_index", 0)
         score = match["score"]
 
-        context_parts.append(
-            f"[Source: {doc_name}, Chunk {chunk_index + 1}]\n{chunk_text}"
-        )
-
         sources.append(SourceReference(
             document_name=doc_name,
             chunk_index=chunk_index,
@@ -89,21 +71,7 @@ def _retrieve_context(question: str) -> tuple[str, list[SourceReference], list[d
             text_preview=chunk_text[:200] + "..." if len(chunk_text) > 200 else chunk_text,
         ))
 
-    context = "\n\n---\n\n".join(context_parts)
-    return context, sources, reranked_matches
-
-
-def _build_user_message(question: str, context: str) -> str:
-    """Build the user message with context for the LLM."""
-    return f"""Context from uploaded documents:
-
-{context}
-
----
-
-Question: {question}
-
-Please provide a comprehensive answer based on the context above."""
+    return sources, reranked_matches
 
 
 @timed
@@ -115,8 +83,8 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
         1. If there are earlier turns, rewrite the question to stand alone.
         2. Generate embedding for the question.
         3. Search Pinecone for relevant document chunks.
-        4. Build context from retrieved chunks.
-        5. Send context + question to GPT for answer generation.
+        4. Send the chunks and the question to GPT for answer generation.
+        5. Check that every file named in the answer is one of the sources.
 
     Args:
         question: The user's question string.
@@ -130,7 +98,7 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
     standalone = to_standalone_question(question, history or [])
     rewritten = standalone if standalone != question else None
 
-    context, sources, matches = _retrieve_context(standalone)
+    sources, matches = _retrieve_context(standalone)
 
     if not matches:
         return ChatResponse(
@@ -141,15 +109,10 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
             rewritten_question=rewritten,
         )
 
-    user_message = _build_user_message(standalone, context)
-
     try:
         response = _client.chat.completions.create(
             model=settings.chat_model,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
+            messages=build_messages(standalone, matches),
             temperature=settings.chat_temperature,
             max_tokens=settings.chat_max_tokens,
         )
@@ -166,6 +129,7 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
             sources=sources,
             tokens_used=tokens_used,
             rewritten_question=rewritten,
+            unlisted_files=_unlisted_files(answer, sources),
         )
 
     except Exception as e:
@@ -183,6 +147,7 @@ def process_query_stream(
         - "data: {"type": "rewrite", "question": "..."}\n\n" (only if rewritten)
         - "data: {"type": "sources", "sources": [...]}\n\n"  (before the answer)
         - "data: {"type": "token", "content": "..."}\n\n"    (each token)
+        - "data: {"type": "unlisted_files", "names": [...]}\n\n" (only if there are any)
         - "data: {"type": "done", "tokens_used": N}\n\n"     (final event)
         - "data: {"type": "error", "message": "..."}\n\n"    (on error)
 
@@ -202,7 +167,7 @@ def process_query_stream(
     # The HTTP 200 is already sent by the time this generator runs, so a
     # retrieval failure can only reach the client as an SSE error event.
     try:
-        context, sources, matches = _retrieve_context(standalone)
+        sources, matches = _retrieve_context(standalone)
     except Exception as e:
         logger.exception("Retrieval failed during streaming query")
         yield _sse_event({"type": "error", "message": str(e)})
@@ -223,31 +188,38 @@ def process_query_stream(
         "sources": [s.model_dump() for s in sources],
     })
 
-    user_message = _build_user_message(standalone, context)
-
     try:
         stream = _client.chat.completions.create(
             model=settings.chat_model,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
+            messages=build_messages(standalone, matches),
             temperature=settings.chat_temperature,
             max_tokens=settings.chat_max_tokens,
             stream=True,
         )
 
+        answer = ""
         for chunk in stream:
             if chunk.choices and chunk.choices[0].delta.content:
                 token = chunk.choices[0].delta.content
+                answer += token
                 yield _sse_event({"type": "token", "content": token})
 
+        if unlisted := _unlisted_files(answer, sources):
+            yield _sse_event({"type": "unlisted_files", "names": unlisted})
         yield _sse_event({"type": "done"})
         logger.info(f"Streaming complete with {len(sources)} sources")
 
     except Exception as e:
         logger.exception("Streaming chat completion failed")
         yield _sse_event({"type": "error", "message": str(e)})
+
+
+def _unlisted_files(answer: str | None, sources: list[SourceReference]) -> list[str]:
+    """Names of files the answer mentions although no passage came from them."""
+    unlisted = find_unlisted_files(answer or "", [s.document_name for s in sources])
+    if unlisted:
+        logger.warning(f"Answer names {len(unlisted)} file(s) that are not among its sources")
+    return unlisted
 
 
 def _sse_event(data: dict) -> str:
