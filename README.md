@@ -109,6 +109,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   ├── services/
 │   │   ├── file_parser.py        # Multi-format text extraction
 │   │   ├── text_chunker.py       # Recursive text splitting
+│   │   ├── chunk_context.py      # File name and heading context for search
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
 │   │   ├── reranker_service.py   # Cohere reranking
@@ -198,6 +199,23 @@ Limits:
 - `chunk_overlap=0` means no overlap. An overlap that is negative or not smaller than `chunk_size` raises `ValueError`.
 
 Earlier versions broke the first, second and fourth. On a synthetic 20,000-word text at the default settings, 133 of 142 chunks were over the limit (longest 1,199 characters). The same text now gives 178 chunks (longest 998), so expect more vectors per document. Documents already indexed keep their old chunks until you delete and re-upload them.
+
+### Document and section context for search
+
+A chunk taken from the middle of a file often drops who or what it is about: `"The standard notice period is 5 weeks."` says nothing about which company's handbook it came from, or which section it sat under.
+
+`app/services/chunk_context.py` adds a short header to the text sent for embedding (on upload) and to the text sent to Cohere reranking (at query time):
+
+```
+Document: driftstone_handbook.pdf
+Section: Termination and Notice
+
+The standard notice period is 5 weeks...
+```
+
+- **Original passages stay untouched.** Pinecone's `chunk_text`, SQLite's `chunks.text`, the source previews in the UI, and the passages shown to GPT keep the raw parsed chunk text without this header.
+- **Nearest heading, only when needed.** Markdown/DOCX `#` headings, underlined Setext headings, and XLSX sheet headers (`[Sheet Name]` above `Columns: ...`) are tracked across chunks; `[Page N]`, `[Table N]`, and `[CSV Data]` markers are ignored. If a chunk already begins with its heading line, `Section:` is omitted so the heading is not repeated.
+- **Re-upload existing documents.** Vectors already stored in Pinecone were embedded from bare chunk text and have no `section_heading` metadata. Reranking picks up their existing `document_name` immediately, but vector search and section headings only take effect after you delete and upload those documents again.
 
 ---
 
@@ -375,11 +393,52 @@ How to read these results:
 - The rewrite does not win everywhere. On `--corpus hard` at k=1 it scores 0.50 on questions that refer back, against 0.80 to 1.00 for pasting, because look-alike documents take the top spot. At k=3 it is back to 1.00.
 - There are only 20 templated conversations, so one conversation moves a 5-question column by 0.20. Small gaps mean nothing.
 
+### Does adding the file name and heading help search?
+
+`rag_eval/contextual_chunks.py` tests 27 synthetic documents and 27 questions across four cases in one index:
+- **Handbooks (10)**: ten near-identical company handbooks (`alderworks_handbook.pdf` … `juniperbay_handbook.pdf`). Each names the company once in the opening intro, while the notice period sits in a later chunk that does not repeat the company name.
+- **Headings (6)**: one multi-section guide (`shared_benefits_guide.pdf`) whose duration sentences sit in continuation chunks after their section headings (`## Parental Leave`, `## Study Leave`, …).
+- **Opaque names (6)**: self-contained facts in files with unhelpful names (`scan_004.pdf`, `IMG_20260412.pdf`, …), to check that prepending a useless file name does not hurt.
+- **Misleading names (5)**: the real answer lives in an opaque file (`scan_021.pdf` … `scan_025.pdf`), while another file whose name mentions the same company (`cobalt_systems_parking_memo.pdf`) discusses a different topic.
+
+Scoring is passage-level Recall@3: a hit counts only if the chunk is from the gold file *and* contains the gold answer value (returning a handbook's cover page does not count).
+
+```bash
+python -m rag_eval.contextual_chunks --k 3 --chunk-sizes 300 500 1000
+```
+
+| Chunk size | Retriever | Indexed text | Handbooks R@3 (10) | Headings R@3 (6) | Opaque names R@3 (6) | Misleading names R@3 (5) |
+|---|---|---|---|---|---|---|
+| 300 | BM25 | Plain chunk | 0.30 | 0.50 | 1.00 | 1.00 |
+| 300 | TF-IDF | Plain chunk | 0.20 | 0.33 | 1.00 | 1.00 |
+| 300 | BM25 | File name | 1.00 | 0.50 | 1.00 | 1.00 |
+| 300 | TF-IDF | File name | 1.00 | 0.33 | 1.00 | 1.00 |
+| 300 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| 300 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| 500 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 |
+| 500 | TF-IDF | Plain chunk | 0.20 | 0.50 | 1.00 | 1.00 |
+| 500 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 |
+| 500 | TF-IDF | File name | 1.00 | 0.50 | 1.00 | 1.00 |
+| 500 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| 500 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| 1000 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 |
+| 1000 | TF-IDF | Plain chunk | 0.20 | 0.50 | 1.00 | 1.00 |
+| 1000 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 |
+| 1000 | TF-IDF | File name | 1.00 | 0.50 | 1.00 | 1.00 |
+| 1000 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| 1000 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+
+How to read these results:
+- **This corpus was built to show the problem.** Real OpenAI embeddings and Cohere reranking were not run and will give different numbers.
+- **File name and heading solve different failures.** The file name brings the ten handbooks from 0.20–0.30 to 1.00, while leaving multi-section continuations inside one file at 0.33–0.50. Adding the nearest heading brings those continuations to 1.00 as well.
+- **Unhelpful and misleading file names did not regress here**, staying at 1.00 across all three chunk sizes and both retrievers (including at `--k 1`).
+- **At `--k 1` and chunk size 1,000, TF-IDF is sensitive to extra header terms.** On the handbooks, TF-IDF Recall@1 moves from 0.00 (plain) to 0.40 (file name) and 0.20 (file name + heading) because each handbook's cover chunk mentions the company twice and the final chunk starts in overlap from the preceding section; BM25 reaches 1.00 in both contextual modes, and both retrievers reach 1.00 by `k=3`.
+
 ---
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
+`python -m pytest -q` covers the chunker, chunk context (`tests/test_chunk_context.py`), the evaluation harness (including the paired comparison, unanswerable-question, follow-up, and contextual-chunk suites) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
 
 | Failure | Behaviour |
 |---|---|
