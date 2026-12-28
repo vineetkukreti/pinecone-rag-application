@@ -21,6 +21,7 @@ from app.schemas.document import (
     DocumentResponse,
     DocumentUploadResponse,
 )
+from app.services.chunk_context import build_chunk_metadata, contextualize_chunks
 from app.services.embedding_service import generate_embeddings_batch
 from app.services.file_parser import FileParserError, get_file_type, parse_file
 from app.services.pinecone_service import (
@@ -99,27 +100,35 @@ async def upload_document(
         if not chunks:
             raise FileParserError("No text chunks could be created from the document.")
 
+        # ── Add document and section context for embedding ────
+        contextual_chunks = contextualize_chunks(
+            extracted_text,
+            chunks,
+            document_name=file.filename,
+            chunk_overlap=settings.chunk_overlap,
+        )
+
         # ── Generate embeddings for all chunks ────────────────
-        chunk_texts = [c.text for c in chunks]
-        embeddings = generate_embeddings_batch(chunk_texts)
+        embeddings = generate_embeddings_batch([c.search_text for c in contextual_chunks])
 
         # ── Prepare Pinecone vectors ──────────────────────────
         vector_records = []
         chunk_models = []
 
-        for chunk, embedding in zip(chunks, embeddings):
+        for item, embedding in zip(contextual_chunks, embeddings):
+            chunk = item.chunk
             vector_id = str(uuid.uuid4())
 
             record = VectorRecord(
                 id=vector_id,
                 values=embedding,
-                metadata={
-                    "document_id": doc_id,
-                    "document_name": file.filename,
-                    "chunk_index": chunk.index,
-                    "chunk_text": chunk.text,
-                    "file_type": file_type,
-                },
+                metadata=build_chunk_metadata(
+                    document_id=doc_id,
+                    document_name=file.filename,
+                    file_type=file_type,
+                    chunk=chunk,
+                    heading=item.heading,
+                ),
             )
             vector_records.append(record.to_dict())
 

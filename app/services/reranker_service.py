@@ -13,6 +13,7 @@ import logging
 from functools import lru_cache
 
 from app.config import settings
+from app.services.chunk_context import search_text_from_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,9 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
     Args:
         query: The user's original question.
         matches: List of Pinecone match dicts with 'metadata.chunk_text' and 'score'.
+                 Each passage sent to Cohere includes 'document_name' and
+                 'section_heading' when present, while the returned matches keep
+                 their original metadata unchanged.
         top_n: Number of top results to return after reranking.
                Defaults to settings.rerank_top_n.
 
@@ -52,7 +56,7 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
         logger.info("COHERE_API_KEY is not set; keeping vector-search order")
         return matches[:top_n]
 
-    documents = [m["metadata"].get("chunk_text", "") for m in matches]
+    documents = [search_text_from_metadata(m.get("metadata", {})) for m in matches]
 
     try:
         response = _get_client().rerank(

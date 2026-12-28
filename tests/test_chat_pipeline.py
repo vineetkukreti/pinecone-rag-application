@@ -191,7 +191,7 @@ def test_low_scores_are_dropped_before_reranking(pipeline):
     pipeline.vendors.matches = [_match("a", 0.9), _match("noise", 0.05)]
     pipeline.vendors.rerank_order = [0]
     assert _names(pipeline.chat.process_query("q")) == ["a.txt"]
-    assert pipeline.vendors.rerank_calls[0]["documents"] == ["text-a"]
+    assert pipeline.vendors.rerank_calls[0]["documents"] == ["Document: a.txt\n\ntext-a"]
 
 
 def test_no_relevant_match_abstains_without_calling_llm(pipeline):
