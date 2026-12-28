@@ -194,20 +194,21 @@
    └─ Result: List of matching chunks with scores
    │
    ▼
-5. chat_service.py: Build context
+5. answer_prompt.py: Build the prompt
    │
    ├─ Extract chunk_text from each match
-   ├─ Format as: "[Source: filename, Chunk N]\n{text}"
-   └─ Combine into single context string
+   ├─ Make a random code for this request
+   └─ Wrap each chunk: <passage-CODE document="filename" chunk=N>text</passage-CODE>
    │
    ▼
 6. chat_service.py: Generate answer
    │
    ├─ Build prompt:
    │  System: "You are a document assistant..."
-   │  User: "Context: {context}\n\nQuestion: {question}"
+   │  User: "Context: {passages}\n\nQuestion: {question}"
    │
    ├─ Call OpenAI chat completions API (GPT-4o-mini)
+   ├─ List file names in the answer that are not among the sources
    └─ Result: Generated answer text
    │
    ▼
@@ -453,7 +454,8 @@ Response:
     }
   ],
   "tokens_used": 456,
-  "rewritten_question": null
+  "rewritten_question": null,
+  "unlisted_files": []
 }
 ```
 

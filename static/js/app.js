@@ -436,7 +436,7 @@ async function sendMessage(question) {
             }
 
             const data = await response.json();
-            appendMessage('assistant', data.answer, data.sources, data.rewritten_question);
+            appendMessage('assistant', data.answer, data.sources, data.rewritten_question, data.unlisted_files);
             answer = data.answer;
         } catch (fallbackError) {
             removeTypingIndicator(typingId);
@@ -499,6 +499,7 @@ async function sendMessageStreaming(question, history, typingId) {
 
     let fullAnswer = '';
     let sources = [];
+    let unlistedFiles = [];
 
     // Read the SSE stream
     const reader = response.body.getReader();
@@ -531,6 +532,8 @@ async function sendMessageStreaming(question, history, typingId) {
                     // Update the streamed text progressively
                     textSpan.innerHTML = formatMessageContent(fullAnswer);
                     scrollToBottom();
+                } else if (data.type === 'unlisted_files') {
+                    unlistedFiles = data.names || [];
                 } else if (data.type === 'error') {
                     throw new Error(data.message);
                 }
@@ -544,7 +547,8 @@ async function sendMessageStreaming(question, history, typingId) {
         }
     }
 
-    // After stream completes, add sources below the answer
+    // After stream completes, add the file name check and the sources below the answer
+    contentDiv.insertAdjacentHTML('beforeend', buildUnlistedFilesHtml(unlistedFiles));
     if (sources.length > 0) {
         const sourcesHtml = buildSourcesHtml(sources);
         contentDiv.insertAdjacentHTML('beforeend', sourcesHtml);
@@ -560,6 +564,15 @@ async function sendMessageStreaming(question, history, typingId) {
 function buildRewriteHtml(rewrittenQuestion) {
     if (!rewrittenQuestion) return '';
     return `<div class="message-rewrite">Searched for: <span class="rewrite-text">${escapeHtml(rewrittenQuestion)}</span></div>`;
+}
+
+/**
+ * Warn when the answer names a file that none of its passages came from.
+ */
+function buildUnlistedFilesHtml(names) {
+    if (!names || names.length === 0) return '';
+    const list = names.map(escapeHtml).join(', ');
+    return `<div class="message-unlisted">⚠️ Named in the answer but not one of its sources: <span class="unlisted-names">${list}</span></div>`;
 }
 
 /**
@@ -587,7 +600,7 @@ function buildSourcesHtml(sources) {
     `;
 }
 
-function appendMessage(role, content, sources = [], rewrittenQuestion = null) {
+function appendMessage(role, content, sources = [], rewrittenQuestion = null, unlistedFiles = []) {
     const messageDiv = document.createElement('div');
     messageDiv.className = `chat-message ${role}`;
 
@@ -604,6 +617,7 @@ function appendMessage(role, content, sources = [], rewrittenQuestion = null) {
         <div class="message-content">
             ${buildRewriteHtml(rewrittenQuestion)}
             ${formattedContent}
+            ${buildUnlistedFilesHtml(unlistedFiles)}
             ${sourcesHtml}
         </div>
     `;

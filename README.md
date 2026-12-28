@@ -113,6 +113,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   │   ├── pinecone_service.py   # Pinecone vector operations
 │   │   ├── reranker_service.py   # Cohere reranking
 │   │   ├── question_rewriter.py  # Makes follow-up questions stand alone
+│   │   ├── answer_prompt.py      # Passage layout and file name check
 │   │   └── chat_service.py       # RAG pipeline orchestration
 │   └── utils/helpers.py          # Shared utilities
 ├── static/                       # Frontend (HTML/CSS/JS)
@@ -164,6 +165,28 @@ The server keeps no conversation state. The client sends earlier turns with each
 - **Earlier answers are not evidence.** They help to understand the question, but the answering model only gets the retrieved chunks.
 
 `history` is optional, so existing clients keep working. The page forgets the conversation when it is reloaded.
+
+### One document cannot pass for another
+
+Uploaded text is untrusted. Passages used to be labelled with a plain line, `[Source: name, Chunk 1]`, and separated by `---`. A file called `notes.txt` could contain those characters itself, and the prompt was then identical to one with a real second file. No model could have told them apart.
+
+Now each passage sits between tags that hold a random code made for that request:
+
+```
+<passage-3f9c0a5be1d27846 document="notes.txt" chunk=1>
+...text, exactly as it was parsed...
+</passage-3f9c0a5be1d27846>
+```
+
+- **A document cannot forge the tag**, because it was written before the code existed. A tag copied from an earlier prompt has the wrong code. File names are quoted as JSON strings, so a name cannot break out either.
+- **File names in the answer are checked.** If the answer names a file that is not one of its sources, `/query` lists it in `unlisted_files`, `/stream` sends an `unlisted_files` event, and the page shows a warning.
+- **Why not JSON passages?** They are just as hard to forge, but OpenAI's [GPT-4.1 prompting guide](https://developers.openai.com/cookbook/examples/gpt4-1_prompting_guide) reports that JSON "performed particularly poorly" for many documents and that XML did well. That guide covers another model and longer contexts.
+
+Limits:
+- The tests show that the layout is unambiguous. They do not show how GPT-4o-mini behaves: no paid calls were made, so the effect on answers is unmeasured.
+- This does not stop prompt injection. The prompt says not to follow instructions inside passages, but a model may still do so.
+- A document may honestly mention another file, so the warning means "check this", not "this is wrong". Only names ending in an uploadable file type are checked. The end of a source's name counts as that source ("notes.pdf" for "Priya's notes.pdf").
+- With three passages, the prompt is about 700 characters longer per question.
 
 ### Chunking guarantees
 
@@ -356,7 +379,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called.
+`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
 
 | Failure | Behaviour |
 |---|---|
@@ -365,6 +388,7 @@ How to read these results:
 | A document is too large for one embedding request (OpenAI allows 2,048 inputs and 300,000 tokens) | It is split over several requests. Size is counted in UTF-8 bytes, which can never underestimate tokens, so plain English takes about four times the minimum number of requests. |
 | OpenAI returns fewer or more embeddings than chunks sent | The upload fails with HTTP 500 instead of silently dropping chunks. |
 | Rewriting a follow-up fails, times out (10 s per attempt) or returns something unusable | The question is searched as typed and a warning is logged. |
+| The answer names a file that is not one of its sources | The answer is still shown, with a warning that lists the name. |
 | No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no call to write an answer. |
 
 `tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It also checks which earlier turns the page sends with a follow-up. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.

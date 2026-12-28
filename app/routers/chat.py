@@ -56,6 +56,7 @@ def ask_question_stream(request: ChatRequest):
     - `rewrite`: The standalone question searched for (only if a follow-up was rewritten)
     - `sources`: Source references (sent before the answer)
     - `token`: Individual token content
+    - `unlisted_files`: File names in the answer that are not among the sources (only if any)
     - `done`: Stream complete
     - `error`: Error occurred
     """

@@ -73,6 +73,9 @@
         result.rewrites = all('.message-rewrite').map((e) => e.textContent);
         result.rewriteElements = all('.message-rewrite .rewrite-text *').length;
 
+        result.unlisted = all('.unlisted-names').map((e) => e.textContent);
+        result.unlistedElements = all('.unlisted-names *').length;
+
         // Everything so far must have worked without touching the policy.
         result.violations = [...violations];
         result.pwned = Boolean(window.pwned);

@@ -7,6 +7,7 @@ the real packages are installed, so these tests can never reach a paid API.
 import dataclasses
 import importlib
 import json
+import re
 import sys
 from types import ModuleType, SimpleNamespace as NS
 
@@ -29,6 +30,7 @@ class FakeVendors:
         self.rerank_order = [3, 0, 1]
         self.embed_error = self.query_error = self.rerank_error = self.chat_error = None
         self.chat_calls, self.rerank_calls, self.cohere_clients = [], [], []
+        self.answer = "Hello"
         self.rewrite = ("standalone question", "stop")  # reply text, finish reason
         self.rewrite_error = None
         self.rewrite_calls, self.embedded = [], []
@@ -58,8 +60,9 @@ class FakeVendors:
         if self.chat_error:
             raise self.chat_error
         if kwargs.get("stream"):
-            return iter([NS(choices=[NS(delta=NS(content=t))]) for t in ("Hel", None, "lo")])
-        return NS(choices=[NS(message=NS(content="Hello"))], usage=NS(total_tokens=7))
+            parts = (self.answer[:3], None, self.answer[3:])
+            return iter([NS(choices=[NS(delta=NS(content=t))]) for t in parts])
+        return NS(choices=[NS(message=NS(content=self.answer))], usage=NS(total_tokens=7))
 
     def rewrite_reply(self, **kwargs):
         self.rewrite_calls.append(kwargs)
@@ -220,3 +223,30 @@ def test_llm_failure_is_reported_in_both_modes(pipeline):
     assert [e["type"] for e in _events(pipeline)] == ["sources", "error"]
     with pytest.raises(RuntimeError, match="llm down"):
         pipeline.chat.process_query("q")
+
+
+def test_both_modes_wrap_passages_with_a_new_code_each_time(pipeline):
+    pipeline.chat.process_query("q")
+    _events(pipeline)
+    codes = []
+    for call in pipeline.vendors.chat_calls:
+        system, user = (m["content"] for m in call["messages"])
+        code = re.search(r"<passage-(\w+)>", system).group(1)
+        assert user.count(f"<passage-{code} ") == user.count(f"</passage-{code}>") == 3
+        codes.append(code)
+    assert len(set(codes)) == 2
+
+
+def test_file_that_is_not_a_source_is_reported_in_both_modes(pipeline):
+    # "ref" and "und-policy.pdf" arrive as separate tokens, so the check must see the whole answer.
+    pipeline.vendors.answer = "refund-policy.pdf says 90 days, d.txt says 30."
+    assert pipeline.chat.process_query("q").unlisted_files == ["refund-policy.pdf"]
+    events = _events(pipeline)
+    assert [e["type"] for e in events] == ["sources", "token", "token", "unlisted_files", "done"]
+    assert events[3]["names"] == ["refund-policy.pdf"]
+
+
+def test_answer_naming_only_its_sources_is_not_reported(pipeline):
+    pipeline.vendors.answer = "According to d.txt and a.txt, 30 days."
+    assert pipeline.chat.process_query("q").unlisted_files == []
+    assert "unlisted_files" not in [e["type"] for e in _events(pipeline)]
