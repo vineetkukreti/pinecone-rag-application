@@ -379,7 +379,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
+`python -m pytest -q` covers the chunker, the evaluation harness (including the paired comparison and the unanswerable-question test), the chat pipeline and CORS rules. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage. `tests/test_cors.py` checks that unknown origins cannot read the API or preflight deletes/queries, while the app's own page and any explicitly listed origin keep working.
 
 | Failure | Behaviour |
 |---|---|
@@ -403,5 +403,8 @@ How to read these results:
 | `PINECONE_API_KEY` | Required. Pinecone vector index. |
 | `INDEX_NAME` | Pinecone index name (default `dev-rag-index`). |
 | `COHERE_API_KEY` | Optional. Cohere reranker (`rerank-english-v3.0`). Without it, the top 3 chunks in vector-search order are used. |
+| `CORS_ALLOWED_ORIGINS` | Optional, empty by default. Comma-separated `http(s)://host[:port]` origins allowed to call the API from a browser. Wildcards (`*`) and credentials are disallowed. |
+
+The built-in web page is served from the same origin as the API, so it needs no CORS headers. Leaving `CORS_ALLOWED_ORIGINS` empty stops other open web pages from reading your document list, querying your documents or sending `DELETE` requests through the browser. Limits: CORS is enforced by browsers only (there is still no authentication for direct requests), and a cross-origin form can still trigger a browser simple request such as `multipart/form-data` upload without preflight, though it cannot read the response.
 
 See also `TECHNICAL_DOCS.md` and `docs/reranking-explainer.md`.

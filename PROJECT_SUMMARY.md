@@ -179,7 +179,7 @@ INDEX_NAME=dev-rag-index
 - **Type safety** — Pydantic + SQLAlchemy typed models
 - **Error handling** — User-friendly error messages
 - **Logging** — Structured logs for debugging
-- **CORS enabled** — Ready for frontend deployment
+- **Same-origin by default** — Cross-origin browser access is disabled unless `CORS_ALLOWED_ORIGINS` is explicitly set (no wildcards or credentials)
 
 ---
 

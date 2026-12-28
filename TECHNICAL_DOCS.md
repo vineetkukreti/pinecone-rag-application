@@ -484,6 +484,7 @@ Response:
 
 ⚠️ **Current Implementation (POC):**
 - No authentication/authorization
+- Cross-origin browser access is disabled by default (`CORS_ALLOWED_ORIGINS` is empty) because the UI is served from the same origin. When origins are listed, wildcards (`*`), `null`, and credentials (`Access-Control-Allow-Credentials`) are still disallowed. Note that CORS only protects browser cross-origin reads and preflighted requests (such as `DELETE` and JSON `POST`); browsers can still submit simple `multipart/form-data` uploads without preflight (without reading the response), and direct non-browser requests remain unauthenticated
 - API keys in `.env` (not committed to git)
 - No rate limiting
 - No input sanitization beyond file type validation. File names are stored exactly as sent, so any client must treat them as untrusted text
@@ -495,5 +496,5 @@ Response:
 - Add input validation/sanitization
 - Use secrets manager for API keys
 - Enable HTTPS
-- Add CORS restrictions
+- Pair any `CORS_ALLOWED_ORIGINS` entries with authentication
 - Implement user quotas
