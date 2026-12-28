@@ -384,6 +384,7 @@ How to read these results:
 | Failure | Behaviour |
 |---|---|
 | `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. |
+| An embedding or answer request times out | The SDK makes one attempt. Upload and `/query` return HTTP 500 with the failed step. `/stream` sends an `error` event even if some text has arrived, then stops without `done`. |
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
 | A document is too large for one embedding request (OpenAI allows 2,048 inputs and 300,000 tokens) | It is split over several requests. Size is counted in UTF-8 bytes, which can never underestimate tokens, so plain English takes about four times the minimum number of requests. |
 | OpenAI returns fewer or more embeddings than chunks sent | The upload fails with HTTP 500 instead of silently dropping chunks. |
@@ -400,8 +401,14 @@ How to read these results:
 | Variable | Purpose |
 |----------|---------|
 | `OPENAI_API_KEY` | Required. Embeddings and chat completions. |
+| `EMBEDDING_TIMEOUT_SECONDS` | Optional, defaults to 30 seconds for each query embedding or upload batch. |
+| `ANSWER_TIMEOUT_SECONDS` | Optional, defaults to 45 seconds for blocking and streaming answers. |
 | `PINECONE_API_KEY` | Required. Pinecone vector index. |
 | `INDEX_NAME` | Pinecone index name (default `dev-rag-index`). |
 | `COHERE_API_KEY` | Optional. Cohere reranker (`rerank-english-v3.0`). Without it, the top 3 chunks in vector-search order are used. |
+
+Both timeouts accept positive, finite seconds. They apply per network operation. A stream can run longer than the configured interval while data keeps arriving. Automatic SDK retries are disabled for embeddings and answers, including transient HTTP errors. Follow-up rewriting and reranking have separate limits.
+
+`tests/test_openai_timeouts.py` exercises the installed OpenAI SDK against a local HTTP server that stalls before replying or after one streamed token. It needs no vendor credentials.
 
 See also `TECHNICAL_DOCS.md` and `docs/reranking-explainer.md`.

@@ -105,7 +105,7 @@ def pipeline(monkeypatch):
         create_index=lambda **kw: None,
         Index=lambda name: NS(query=vendors.query),
     )
-    monkeypatch.setitem(sys.modules, "openai", _module("openai", OpenAI=lambda **kw: openai_client))
+    monkeypatch.setitem(sys.modules, "openai", _module("openai", APITimeoutError=TimeoutError, OpenAI=lambda **kw: openai_client))
     monkeypatch.setitem(
         sys.modules,
         "pinecone",

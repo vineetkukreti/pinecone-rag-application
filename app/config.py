@@ -3,6 +3,7 @@ Application configuration module.
 Loads environment variables and provides typed settings for the application.
 """
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,12 +17,28 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _timeout(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+        if math.isfinite(value) and value > 0:
+            return value
+    except ValueError:
+        pass
+    raise ValueError(f"{name} must be a positive finite number of seconds.")
+
+
 @dataclass(frozen=True)
 class Settings:
     """Immutable application settings loaded from environment variables."""
 
     # OpenAI
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
+    embedding_timeout_seconds: float = field(
+        default_factory=lambda: _timeout("EMBEDDING_TIMEOUT_SECONDS", 30)
+    )
+    answer_timeout_seconds: float = field(
+        default_factory=lambda: _timeout("ANSWER_TIMEOUT_SECONDS", 45)
+    )
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     chat_model: str = "gpt-4o-mini"
