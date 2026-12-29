@@ -277,6 +277,26 @@ def test_parents_follow_levels_for_skips_setext_and_sheets():
     ]
 
 
+@pytest.mark.parametrize(("marker", "next_path"), [
+    ("## {}", "Guide > Refunds"),
+    ("### {}", "Guide > Germany > Refunds"),
+    ("# {}", "Refunds"),
+    ("{}\n---", "Guide > Refunds"),
+    ("{}\n===", "Refunds"),
+])
+def test_oversized_heading_clears_passage_label_until_next_heading(marker, next_path):
+    title = "x" * (MAX_HEADING_CHARS + 1)
+    body = "Refunds take 30 days."
+    text = f"# Guide\n## Germany\nOld terms.\n\n{marker.format(title)}\n{body}\n#### Refunds\nNew terms."
+    assert _labels_by_body(text, "Old terms.", body, "New terms.") == [
+        "Guide > Germany", None, next_path,
+    ]
+    chunk = TextChunk(index=0, text=body, char_count=len(body))
+    [item] = contextualize_chunks(text, [chunk], "terms.txt")
+    assert item.search_text == f"Document: terms.txt\n\n{body}"
+    assert chunk_headings(text, [chunk], include_parents=False) == [None]
+
+
 def test_heading_too_long_to_label_does_not_leave_a_wrong_parent():
     text = "# Guide\n## Germany\n## " + "France " * 30 + "\n### Refunds\nForty days."
     assert _labels_by_body(text, "Forty days.") == ["Guide > Refunds"]

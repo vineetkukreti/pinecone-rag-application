@@ -114,6 +114,11 @@ def extract_headings(text: str) -> list[Heading]:
     (three or more backticks or tildes) are ignored too, so a ``# comment`` in
     a code example is not treated as a heading.
     """
+    return [heading for heading in _section_boundaries(text) if heading.title]
+
+
+def _section_boundaries(text: str) -> list[Heading]:
+    """Include unnamed boundaries so position lookup cannot reuse a stale label."""
     if not text:
         return []
 
@@ -137,6 +142,9 @@ def extract_headings(text: str) -> list[Heading]:
 
     def add_heading(start: int, end: int, title: str, level: int) -> None:
         leave_sections(level)
+        if len(title) > MAX_HEADING_CHARS:
+            headings.append(Heading(start=start, end=end, title=""))
+            return
         parents = tuple(parent for _, parent in open_sections)
         headings.append(Heading(start=start, end=end, title=title, parents=parents))
         open_sections.append((level, title))
@@ -161,12 +169,8 @@ def extract_headings(text: str) -> list[Heading]:
         if atx:
             title = _clean_line(atx.group(2))
             level = len(atx.group(1))
-            if title and len(title) <= MAX_HEADING_CHARS:
+            if title:
                 add_heading(line_start, line_end, title, level)
-            else:
-                # If this is a real section, later headings must not be filed
-                # under the section before it. No parent beats a wrong one.
-                leave_sections(level)
             i += 1
             continue
 
@@ -188,7 +192,7 @@ def extract_headings(text: str) -> list[Heading]:
             and not stripped.startswith(("- ", "* ", "+ ", "|", "[", ">", "```", "~~~"))
         ):
             title = _clean_line(stripped)
-            if title and len(title) <= MAX_HEADING_CHARS:
+            if title:
                 underline_end = offsets[i + 1] + len(lines[i + 1])
                 level = 1 if lines[i + 1].lstrip().startswith("=") else 2
                 add_heading(line_start, underline_end, title, level)
@@ -219,7 +223,7 @@ def chunk_headings(
     ``include_parents=False`` returns only the nearest heading. The app always
     uses the full path; ``rag_eval`` compares the two.
     """
-    headings = extract_headings(text)
+    headings = _section_boundaries(text)
     if not headings or not chunks:
         return [None] * len(chunks)
 
@@ -251,7 +255,7 @@ def chunk_headings(
         prev_end = start + len(chunk.text)
 
         idx = bisect_right(starts, start) - 1
-        if idx < 0:
+        if idx < 0 or not headings[idx].title:
             result.append(None)
             continue
         titles = headings[idx].parents if include_parents else ()
