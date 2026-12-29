@@ -1,8 +1,8 @@
-"""Evaluate adding file names and nearest section headings to chunk search text.
+"""Evaluate adding file names and section headings to chunk search text.
 
 Usage:  python -m rag_eval.contextual_chunks [--k 3] [--chunk-sizes 300 500 1000]
 
-Tests four synthetic cases in one index:
+Tests five synthetic cases in one index:
   - handbook:   10 near-identical company handbooks whose notice period sits in
                 a later chunk that does not repeat the company name.
   - heading:    1 multi-section benefits guide whose duration sentences sit in
@@ -12,6 +12,9 @@ Tests four synthetic cases in one index:
   - misleading: 5 questions whose answer lives in an opaque file
                 (``scan_021.pdf`` .. ``scan_025.pdf``) while another file with
                 a misleading company-named filename discusses a different topic.
+  - nested:     10 customer guides with the same five countries, each holding
+                the same "Refunds" subsection. The refund period sits in a
+                chunk that names neither the country nor the guide.
 
 Scoring is passage-level: a retrieved chunk counts as a hit only if it comes
 from the gold document *and* contains the gold answer value in its original
@@ -29,12 +32,13 @@ from dataclasses import dataclass
 from rag_eval.metrics import tokenize
 from rag_eval.retrievers import BM25Retriever, Retriever, TfidfCosineRetriever
 
-CATEGORIES = ("handbook", "heading", "opaque", "misleading")
-MODES = ("plain", "filename", "filename+heading")
+CATEGORIES = ("handbook", "heading", "opaque", "misleading", "nested")
+MODES = ("plain", "filename", "filename+heading", "filename+path")
 MODE_LABELS = {
     "plain": "Plain chunk",
     "filename": "File name",
-    "filename+heading": "File name + heading",
+    "filename+heading": "File name + nearest heading",
+    "filename+path": "File name + full path",
 }
 
 _COMPANIES: list[tuple[str, int]] = [
@@ -218,6 +222,31 @@ _MISLEADING_CASES: list[tuple[str, str, str, str, str, str]] = [
     ),
 ]
 
+_GUIDE_BRANDS = (
+    "Tallowmere", "Pinecrest", "Oakhaven", "Silverbrook", "Marshgate",
+    "Copperfield", "Windermoor", "Larkspur", "Stonebridge", "Foxglove",
+)
+_GUIDE_COUNTRIES = ("Germany", "France", "Spain", "Italy", "Poland")
+
+_REFUND_STEPS = (
+    "Customers start by opening the order page and choosing the items they want "
+    "to send back. The confirmation email contains a prepaid label, which goes on "
+    "the outside of the original box. Items should be unused, with tags attached "
+    "and all accessories included, so the returns desk can put them back in stock.\n\n"
+    "Once the parcel arrives, the returns desk checks the contents and sends a "
+    "message with the outcome. Money goes back to the card or account used for the "
+    "purchase, and the bank may need a little longer to show it. Gift orders are "
+    "credited to the person who paid unless the recipient asks for a voucher.\n\n"
+    "Damaged or incorrect goods follow the same steps, with photographs added to "
+    "the request so the warehouse can look into the cause. Large furniture is "
+    "collected by a courier who calls ahead to agree a time. Personalised goods "
+    "and opened hygiene products are excluded unless they arrive faulty."
+)
+_DELIVERY_NOTE = (
+    "Parcels leave the warehouse on the next working day. Tracking links are sent "
+    "by email, and a neighbour may accept the parcel if nobody is at home."
+)
+
 
 @dataclass(frozen=True)
 class ContextQuery:
@@ -237,7 +266,7 @@ class ChunkEvalResult:
 
 
 def build_contextual_corpus() -> tuple[dict[str, str], list[ContextQuery]]:
-    """Build the deterministic synthetic corpus across all four evaluation categories."""
+    """Build the deterministic synthetic corpus across all five evaluation categories."""
     docs: dict[str, str] = {}
     queries: list[ContextQuery] = []
 
@@ -303,6 +332,26 @@ def build_contextual_corpus() -> tuple[dict[str, str], list[ContextQuery]]:
             gold_doc_id=gold_file,
         ))
 
+    # 5. Guides that repeat the same subsection under several countries
+    for b, brand in enumerate(_GUIDE_BRANDS):
+        filename = f"{brand.lower()}_customer_guide.pdf"
+        parts = [f"# Customer Guide\nThis guide explains how {brand} serves shoppers abroad."]
+        for c, country in enumerate(_GUIDE_COUNTRIES):
+            days = 200 + b * len(_GUIDE_COUNTRIES) + c  # unique to this guide and country
+            parts.append(
+                f"## {country}\n\n### Delivery\n{_DELIVERY_NOTE}\n\n"
+                f"### Refunds\n{_REFUND_STEPS}\n\n"
+                f"A refund can be requested within {days} days of delivery, "
+                f"counted from the date on the courier receipt."
+            )
+            queries.append(ContextQuery(
+                category="nested",
+                question=f"Within how many days can {brand} customers in {country} request a refund?",
+                answer=str(days),
+                gold_doc_id=filename,
+            ))
+        docs[filename] = "\n\n".join(parts)
+
     return docs, queries
 
 
@@ -320,7 +369,7 @@ def build_chunks(
     Chunk ``docs`` with the app's own chunker and return ``(indexed_chunks, raw_chunks)``.
 
     ``indexed_chunks`` holds the text fed to the retriever according to ``mode``
-    (``plain``, ``filename``, or ``filename+heading``), while ``raw_chunks``
+    (one of ``MODES``), while ``raw_chunks``
     always holds the original passage text for answer verification.
     """
     if mode not in MODES:
@@ -338,8 +387,13 @@ def build_chunks(
     for filename, text in docs.items():
         chunks = chunk_text(text, chunk_size=chunk_size, chunk_overlap=eff_overlap)
         headings = (
-            chunk_headings(text, chunks, chunk_overlap=eff_overlap)
-            if mode == "filename+heading"
+            chunk_headings(
+                text,
+                chunks,
+                chunk_overlap=eff_overlap,
+                include_parents=mode == "filename+path",
+            )
+            if mode in ("filename+heading", "filename+path")
             else [None] * len(chunks)
         )
         for chunk, heading in zip(chunks, headings):
@@ -416,15 +470,17 @@ def to_markdown(results: list[ChunkEvalResult], k: int) -> str:
         f"Handbooks R@{k} ({counts['handbook']}) | "
         f"Headings R@{k} ({counts['heading']}) | "
         f"Opaque names R@{k} ({counts['opaque']}) | "
-        f"Misleading names R@{k} ({counts['misleading']}) |",
-        "|---|---|---|---|---|---|---|",
+        f"Misleading names R@{k} ({counts['misleading']}) | "
+        f"Nested sections R@{k} ({counts['nested']}) |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         rc = r.recall_by_category
         lines.append(
             f"| {r.chunk_size} | {r.retriever} | {MODE_LABELS[r.mode]} | "
             f"{rc['handbook']:.2f} | {rc['heading']:.2f} | "
-            f"{rc['opaque']:.2f} | {rc['misleading']:.2f} |"
+            f"{rc['opaque']:.2f} | {rc['misleading']:.2f} | "
+            f"{rc['nested']:.2f} |"
         )
     return "\n".join(lines)
 

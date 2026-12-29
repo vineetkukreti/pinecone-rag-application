@@ -1,11 +1,12 @@
 """
-Chunk context — attaches document name and nearest section heading to text sent
-for embedding and reranking, while leaving stored passage text untouched.
+Chunk context — attaches document name and section path to text sent for
+embedding and reranking, while leaving stored passage text untouched.
 
 A chunk taken from the middle of a document often omits whose document or which
 section it belongs to (for example, "The notice period is 5 weeks."). Adding the
-file name and the nearest preceding heading gives both the embedding model and
-the reranker that context without changing what is displayed or cited.
+file name and the path of headings above the chunk ("Germany > Refunds") gives
+both the embedding model and the reranker that context without changing what is
+displayed or cited.
 """
 
 from __future__ import annotations
@@ -18,26 +19,31 @@ import re
 from app.services.text_chunker import TextChunk
 
 MAX_HEADING_CHARS = 120
+MAX_SECTION_PATH_CHARS = 120
+SECTION_SEPARATOR = " > "
 
 _ATX_HEADING = re.compile(r"^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _SETEXT_UNDERLINE = re.compile(r"^[ \t]*(?:={3,}|-{3,})[ \t]*$")
 _HORIZONTAL_RULE = re.compile(r"^[ \t]*[-=*_]{3,}[ \t]*$")
+# An opening fence may carry a language name; a closing fence may not.
+_FENCE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BRACKET_LABEL = re.compile(r"^[ \t]*\[([^\[\]\n]{1,120})\][ \t]*$")
 _NON_HEADING_BRACKET = re.compile(r"^(?:csv data|page \d+|table \d+)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Heading:
-    """A section heading and its character span in the parsed document text."""
+    """A section heading, its character span, and the titles of its parent sections."""
 
     start: int
     end: int
     title: str
+    parents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class ContextualChunk:
-    """One chunk paired with its nearest preceding heading and its search text."""
+    """One chunk paired with its section path and its search text."""
 
     chunk: TextChunk
     heading: str | None
@@ -46,6 +52,50 @@ class ContextualChunk:
 
 def _clean_line(text: str) -> str:
     return " ".join(text.split())
+
+
+def _fenced_blocks(lines: Sequence[str]) -> dict[int, int]:
+    """
+    Map each opening code fence line to the line of its matching closing fence.
+
+    A fence is closed by a line holding only the same character, at least as
+    many times. A fence that is never closed is left out, so one stray marker
+    does not hide every later heading in the document.
+    """
+    blocks: dict[int, int] = {}
+    fences = [(i, m) for i, line in enumerate(lines) if (m := _FENCE.match(line))]
+    # Shortest fence of each kind known to have no closer in the rest of the text.
+    unclosed: dict[str, int] = {}
+    pos = 0
+    while pos < len(fences):
+        start, opening = fences[pos]
+        char, length = opening.group(1)[0], len(opening.group(1))
+        pos += 1
+        if length >= unclosed.get(char, length + 1):
+            continue
+        for later in range(pos, len(fences)):
+            end, closing = fences[later]
+            marker = closing.group(1)
+            if marker[0] == char and len(marker) >= length and not closing.group(2).strip():
+                blocks[start] = end
+                pos = later + 1
+                break
+        else:
+            unclosed[char] = length
+    return blocks
+
+
+def section_path(titles: Sequence[str]) -> str:
+    """
+    Join heading titles, outermost first, into ``"Germany > Refunds"``.
+
+    Paths longer than ``MAX_SECTION_PATH_CHARS`` lose whole titles from the
+    left, because the nearest heading says most about the passage.
+    """
+    kept = list(titles)
+    while len(kept) > 1 and len(SECTION_SEPARATOR.join(kept)) > MAX_SECTION_PATH_CHARS:
+        kept.pop(0)
+    return SECTION_SEPARATOR.join(kept)
 
 
 def extract_headings(text: str) -> list[Heading]:
@@ -60,7 +110,9 @@ def extract_headings(text: str) -> list[Heading]:
           such as ``[Page 1]``, ``[Table 1]`` and ``[CSV Data]``.
 
     Lines longer than ``MAX_HEADING_CHARS`` are ignored so mis-styled body
-    paragraphs are not treated as headings.
+    paragraphs are not treated as headings. Lines inside a closed code fence
+    (three or more backticks or tildes) are ignored too, so a ``# comment`` in
+    a code example is not treated as a heading.
     """
     if not text:
         return []
@@ -73,15 +125,31 @@ def extract_headings(text: str) -> list[Heading]:
         pos += len(raw)
 
     lines = [raw.rstrip("\r\n") for raw in raw_lines]
+    fenced = _fenced_blocks(lines)
     headings: list[Heading] = []
+    open_sections: list[tuple[int, str]] = []  # (level, title), outermost first
     i = 0
     n = len(lines)
+
+    def leave_sections(level: int) -> None:
+        while open_sections and open_sections[-1][0] >= level:
+            open_sections.pop()
+
+    def add_heading(start: int, end: int, title: str, level: int) -> None:
+        leave_sections(level)
+        parents = tuple(parent for _, parent in open_sections)
+        headings.append(Heading(start=start, end=end, title=title, parents=parents))
+        open_sections.append((level, title))
 
     while i < n:
         line = lines[i]
         stripped = line.strip()
         if not stripped:
             i += 1
+            continue
+
+        if i in fenced:
+            i = fenced[i] + 1
             continue
 
         lead = len(line) - len(line.lstrip(" \t"))
@@ -92,8 +160,13 @@ def extract_headings(text: str) -> list[Heading]:
         atx = _ATX_HEADING.match(line)
         if atx:
             title = _clean_line(atx.group(2))
+            level = len(atx.group(1))
             if title and len(title) <= MAX_HEADING_CHARS:
-                headings.append(Heading(start=line_start, end=line_end, title=title))
+                add_heading(line_start, line_end, title, level)
+            else:
+                # If this is a real section, later headings must not be filed
+                # under the section before it. No parent beats a wrong one.
+                leave_sections(level)
             i += 1
             continue
 
@@ -102,7 +175,7 @@ def extract_headings(text: str) -> list[Heading]:
         if bracket and i + 1 < n and lines[i + 1].lstrip().startswith("Columns: "):
             title = _clean_line(bracket.group(1))
             if title and len(title) <= MAX_HEADING_CHARS and not _NON_HEADING_BRACKET.match(title):
-                headings.append(Heading(start=line_start, end=line_end, title=title))
+                add_heading(line_start, line_end, title, level=1)
             i += 1
             continue
 
@@ -112,12 +185,13 @@ def extract_headings(text: str) -> list[Heading]:
             and (i == 0 or not lines[i - 1].strip())
             and _SETEXT_UNDERLINE.match(lines[i + 1])
             and not _HORIZONTAL_RULE.match(line)
-            and not stripped.startswith(("- ", "* ", "+ ", "|", "[", ">"))
+            and not stripped.startswith(("- ", "* ", "+ ", "|", "[", ">", "```", "~~~"))
         ):
             title = _clean_line(stripped)
             if title and len(title) <= MAX_HEADING_CHARS:
                 underline_end = offsets[i + 1] + len(lines[i + 1])
-                headings.append(Heading(start=line_start, end=underline_end, title=title))
+                level = 1 if lines[i + 1].lstrip().startswith("=") else 2
+                add_heading(line_start, underline_end, title, level)
                 i += 2
                 continue
 
@@ -130,14 +204,20 @@ def chunk_headings(
     text: str,
     chunks: Sequence[TextChunk],
     chunk_overlap: int | None = None,
+    *,
+    include_parents: bool = True,
 ) -> list[str | None]:
     """
-    Return the nearest preceding heading for each chunk in ``chunks``.
+    Return the section path (``"Germany > Refunds"``) for each chunk in ``chunks``.
 
-    If a chunk begins directly with a heading line, ``None`` is returned for
-    that chunk because the heading is already present at the top of the chunk.
-    If overlap cuts into the middle of a heading or a chunk starts later in a
-    section, that heading's title is returned so search still sees it.
+    If a chunk begins directly with a heading line, only the parent sections
+    are returned (``"Germany"``), or ``None`` if there are none, because the
+    heading itself is already at the top of the chunk. If overlap cuts into the
+    middle of a heading or a chunk starts later in a section, the path includes
+    that heading so search still sees it.
+
+    ``include_parents=False`` returns only the nearest heading. The app always
+    uses the full path; ``rag_eval`` compares the two.
     """
     headings = extract_headings(text)
     if not headings or not chunks:
@@ -171,10 +251,13 @@ def chunk_headings(
         prev_end = start + len(chunk.text)
 
         idx = bisect_right(starts, start) - 1
-        if idx >= 0 and headings[idx].start < start:
-            result.append(headings[idx].title)
-        else:
+        if idx < 0:
             result.append(None)
+            continue
+        titles = headings[idx].parents if include_parents else ()
+        if headings[idx].start < start:
+            titles += (headings[idx].title,)
+        result.append(section_path(titles) or None)
 
     return result
 
@@ -221,7 +304,7 @@ def contextualize_chunks(
     document_name: str,
     chunk_overlap: int | None = None,
 ) -> list[ContextualChunk]:
-    """Attach nearest heading and search text to each chunk of ``text``."""
+    """Attach section path and search text to each chunk of ``text``."""
     headings = chunk_headings(text, chunks, chunk_overlap=chunk_overlap)
     return [
         ContextualChunk(
