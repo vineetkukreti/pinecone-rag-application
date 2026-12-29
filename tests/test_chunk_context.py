@@ -18,12 +18,14 @@ os.environ.setdefault("PINECONE_API_KEY", "offline-test")
 
 from app.services.chunk_context import (  # noqa: E402
     MAX_HEADING_CHARS,
+    MAX_SECTION_PATH_CHARS,
     build_chunk_metadata,
     chunk_headings,
     contextualize_chunks,
     extract_headings,
     format_search_text,
     search_text_from_metadata,
+    section_path,
 )
 from app.services.text_chunker import TextChunk, chunk_text  # noqa: E402
 from rag_eval import contextual_chunks as ev  # noqa: E402
@@ -99,14 +101,14 @@ def test_chunk_headings_attaches_nearest_preceding_without_duplicating_start():
     assert chunks[0].text.startswith("# Handbook")
     assert headings[0] is None
 
-    # The final chunk with "5 weeks" has no heading inside it and gets "Notice Period".
+    # The final chunk with "5 weeks" has no heading inside it and gets the full path.
     notice_chunks = [
         (c, h) for c, h in zip(chunks, headings) if "5 weeks" in c.text
     ]
     assert notice_chunks
     for chunk, heading in notice_chunks:
         if not chunk.text.startswith("## Notice Period"):
-            assert heading == "Notice Period"
+            assert heading == "Handbook > Notice Period"
 
 
 def test_chunk_starting_cleanly_at_new_heading_does_not_inherit_previous_section():
@@ -171,6 +173,123 @@ def test_chunk_headings_matches_exact_positions_on_random_structured_docs(seed, 
             assert heading == active[-1].title
         else:
             assert heading is None
+
+
+# ─── Code fences ─────────────────────────────────────────────────
+
+
+def _titles(*lines: str) -> list[str]:
+    return [h.title for h in extract_headings("\n".join(lines))]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "`````"])
+def test_comments_inside_code_fences_are_not_headings(fence):
+    assert _titles(
+        "## Refund policy",
+        f"{fence}python",
+        "# drop empty rows",
+        "Output",
+        "------",
+        "[Sheet]",
+        "Columns: a, b",
+        fence,
+        "## Straight after the block",
+    ) == ["Refund policy", "Straight after the block"]
+
+
+def test_fence_closes_only_on_same_character_and_sufficient_length():
+    assert _titles(
+        "````markdown", "```python", "# a", "```", "~~~~", "# b", "````", "# Real",
+    ) == ["Real"]
+    # A line with a language name opens a block and cannot close one.
+    assert _titles("```", "# a", "```python", "# b", "```", "# Real") == ["Real"]
+    # Inline code on its own line is not a fence.
+    assert _titles("```x``` is inline", "# Real", "```") == ["Real"]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_unclosed_fence_does_not_hide_later_headings(fence):
+    assert _titles("# Guide", fence, "some text", "## Refunds") == ["Guide", "Refunds"]
+    # The stray marker does not stop a later, properly closed block being skipped.
+    other = "~~~" if fence == "```" else "```"
+    assert _titles(fence, "# Guide", other, "# comment", other, "# End") == ["Guide", "End"]
+    # Nor does it become a heading itself when followed by a rule.
+    assert _titles(fence, "---", "text") == []
+
+
+def test_code_example_does_not_change_section_labels_after_parsing():
+    prose = "Refunds are paid to the original card. " * 12
+    code = "```python\nfor row in rows:\n    # drop empty rows\n    keep(row)\n```\n\n"
+
+    def labels(example: str) -> set[str | None]:
+        text = f"## Refund policy\n{prose}\n\n{example}{prose}"
+        # The file parser strips indentation from every line of an upload.
+        text = "\n".join(line.strip() for line in text.splitlines())
+        chunks = chunk_text(text, chunk_size=200, chunk_overlap=20)
+        return set(chunk_headings(text, chunks, chunk_overlap=20))
+
+    assert labels(code) == labels("") == {None, "Refund policy"}
+
+
+# ─── Section paths ───────────────────────────────────────────────
+
+
+def _labels_by_body(text: str, *bodies: str, **kwargs) -> list[str | None]:
+    chunks = [TextChunk(index=i, text=b, char_count=len(b)) for i, b in enumerate(bodies)]
+    return chunk_headings(text, chunks, **kwargs)
+
+
+def test_repeated_subsections_are_told_apart_by_their_parent():
+    text = (
+        "# Guide\n\n## Germany\n\n### Refunds\nThirty days.\n\n"
+        "## France\n\n### Refunds\nForty days.\n\n## Contact\nBy email."
+    )
+    bodies = ("Thirty days.", "Forty days.", "By email.")
+    assert _labels_by_body(text, *bodies) == [
+        "Guide > Germany > Refunds",
+        "Guide > France > Refunds",
+        "Guide > Contact",
+    ]
+    assert _labels_by_body(text, *bodies, include_parents=False) == [
+        "Refunds", "Refunds", "Contact",
+    ]
+
+
+def test_chunk_starting_at_a_heading_still_gets_its_parents():
+    text = "## Germany\n\n### Refunds\nThirty days."
+    chunk = "### Refunds\nThirty days."
+    assert _labels_by_body(text, chunk) == ["Germany"]
+    assert _labels_by_body(text, chunk, include_parents=False) == [None]
+
+
+def test_parents_follow_levels_for_skips_setext_and_sheets():
+    text = "\n".join([
+        "Guide", "=====", "", "Germany", "-------", "", "#### Refunds", "### Delivery", "",
+        "[Prices]", "Columns: a, b", "", "## Notes",
+    ])
+    assert [(h.title, h.parents) for h in extract_headings(text)] == [
+        ("Guide", ()),
+        ("Germany", ("Guide",)),
+        ("Refunds", ("Guide", "Germany")),
+        ("Delivery", ("Guide", "Germany")),
+        ("Prices", ()),
+        ("Notes", ("Prices",)),
+    ]
+
+
+def test_heading_too_long_to_label_does_not_leave_a_wrong_parent():
+    text = "# Guide\n## Germany\n## " + "France " * 30 + "\n### Refunds\nForty days."
+    assert _labels_by_body(text, "Forty days.") == ["Guide > Refunds"]
+
+
+def test_section_path_is_shortened_from_the_left_by_whole_titles():
+    assert section_path([]) == ""
+    assert section_path(["Germany", "Refunds"]) == "Germany > Refunds"
+    assert section_path(["x" * 100, "Germany", "Refunds"]) == "x" * 100 + " > Germany > Refunds"
+    assert section_path(["x" * 101, "Germany", "Refunds"]) == "Germany > Refunds"
+    longest = "y" * MAX_HEADING_CHARS
+    assert section_path(["Germany", longest]) == longest
+    assert len(longest) <= MAX_SECTION_PATH_CHARS
 
 
 # ─── Search text formatting ──────────────────────────────────────
@@ -369,10 +488,12 @@ def test_upload_embeds_contextual_text_but_stores_original_chunk_text(monkeypatc
 
         # Every embedded string starts with Document: driftstone_handbook.txt.
         assert all(t.startswith("Document: driftstone_handbook.txt\n") for t in embedded)
-        # The notice-period continuation chunk carries Section: Termination and Notice.
+        # The notice-period continuation chunk carries its full section path.
         notice_idx = next(i for i, r in enumerate(upserted_records) if "5 weeks" in r["metadata"]["chunk_text"])
-        assert "Section: Termination and Notice\n\n" in embedded[notice_idx]
-        assert upserted_records[notice_idx]["metadata"]["section_heading"] == "Termination and Notice"
+        assert "Section: Handbook > Termination and Notice\n\n" in embedded[notice_idx]
+        assert upserted_records[notice_idx]["metadata"]["section_heading"] == (
+            "Handbook > Termination and Notice"
+        )
 
         # Stored Pinecone chunk_text and SQLite Chunk.text stay completely raw.
         for rec in upserted_records:
@@ -397,9 +518,9 @@ def test_upload_embeds_contextual_text_but_stores_original_chunk_text(monkeypatc
 def test_contextual_corpus_structure_and_unmentioned_company_in_answer_chunks():
     docs, queries = ev.build_contextual_corpus()
     assert ev.build_contextual_corpus() == (docs, queries)
-    assert len(queries) == 27
+    assert len(queries) == 77
     counts = {cat: sum(q.category == cat for q in queries) for cat in ev.CATEGORIES}
-    assert counts == {"handbook": 10, "heading": 6, "opaque": 6, "misleading": 5}
+    assert counts == {"handbook": 10, "heading": 6, "opaque": 6, "misleading": 5, "nested": 50}
 
     for q in queries:
         assert q.gold_doc_id in docs
@@ -418,6 +539,16 @@ def test_contextual_corpus_structure_and_unmentioned_company_in_answer_chunks():
             ]
             assert answer_chunks
             assert all(company not in tokenize(text) for text in answer_chunks)
+        # Nested answers never name their own country, so only the parent heading can.
+        for q in [q for q in queries if q.category == "nested"]:
+            country = q.question.split(" customers in ")[1].split()[0].lower()
+            answer_chunks = [
+                text
+                for cid, text in raw.items()
+                if cid.startswith(f"{q.gold_doc_id}#") and q.answer in tokenize(text)
+            ]
+            assert answer_chunks
+            assert all(country not in tokenize(text) for text in answer_chunks)
 
 
 def test_contextual_eval_improves_handbooks_and_headings_without_hurting_opaque_or_misleading():
@@ -428,6 +559,7 @@ def test_contextual_eval_improves_handbooks_and_headings_without_hurting_opaque_
             plain = results[size, retriever, "plain"].recall_by_category
             fname = results[size, retriever, "filename"].recall_by_category
             both = results[size, retriever, "filename+heading"].recall_by_category
+            path = results[size, retriever, "filename+path"].recall_by_category
 
             # Handbooks jump from low recall to 1.00 once the file name is included.
             assert plain["handbook"] <= 0.30
@@ -443,11 +575,17 @@ def test_contextual_eval_improves_handbooks_and_headings_without_hurting_opaque_
             assert plain["opaque"] == fname["opaque"] == both["opaque"] == 1.00
             assert plain["misleading"] == fname["misleading"] == both["misleading"] == 1.00
 
+            # Only the full path says which country a repeated subsection belongs to,
+            # and it costs nothing at k=3 in the other cases.
+            assert both["nested"] <= 0.40
+            assert path["nested"] >= 0.60
+            assert all(path[c] == 1.00 for c in ("handbook", "heading", "opaque", "misleading"))
+
 
 def test_contextual_eval_cli_and_invalid_mode(capsys):
     assert ev.main(["--chunk-sizes", "300", "500", "--k", "3"]) == 0
     out = capsys.readouterr().out
-    assert "27 docs, 27 queries (passage-level Recall@3)" in out
-    assert "| 300 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |" in out
+    assert "37 docs, 77 queries (passage-level Recall@3)" in out
+    assert "| 300 | BM25 | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |" in out
     with pytest.raises(ValueError, match="unknown mode"):
         ev.build_chunks({"a.txt": "hello"}, 100, "bogus")

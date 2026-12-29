@@ -109,7 +109,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   ├── services/
 │   │   ├── file_parser.py        # Multi-format text extraction
 │   │   ├── text_chunker.py       # Recursive text splitting
-│   │   ├── chunk_context.py      # File name and heading context for search
+│   │   ├── chunk_context.py      # File name and section path context for search
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
 │   │   ├── reranker_service.py   # Cohere reranking
@@ -208,14 +208,16 @@ A chunk taken from the middle of a file often drops who or what it is about: `"T
 
 ```
 Document: driftstone_handbook.pdf
-Section: Termination and Notice
+Section: Employee Handbook > Termination and Notice
 
 The standard notice period is 5 weeks...
 ```
 
 - **Original passages stay untouched.** Pinecone's `chunk_text`, SQLite's `chunks.text`, the source previews in the UI, and the passages shown to GPT keep the raw parsed chunk text without this header.
-- **Nearest heading, only when needed.** Markdown/DOCX `#` headings, underlined Setext headings, and XLSX sheet headers (`[Sheet Name]` above `Columns: ...`) are tracked across chunks; `[Page N]`, `[Table N]`, and `[CSV Data]` markers are ignored. If a chunk already begins with its heading line, `Section:` is omitted so the heading is not repeated.
-- **Re-upload existing documents.** Vectors already stored in Pinecone were embedded from bare chunk text and have no `section_heading` metadata. Reranking picks up their existing `document_name` immediately, but vector search and section headings only take effect after you delete and upload those documents again.
+- **Full section path.** `Section:` lists the headings above the chunk, outermost first, so "Refunds" under "Germany" and "Refunds" under "France" get different labels. Paths over 120 characters lose whole headings from the left. If a chunk already begins with its own heading line, only the parent headings are listed.
+- **What counts as a heading.** Markdown/DOCX `#` headings, underlined Setext headings, and XLSX sheet headers (`[Sheet Name]` above `Columns: ...`). `[Page N]`, `[Table N]`, and `[CSV Data]` markers are ignored.
+- **Code blocks are skipped.** Lines between ` ``` ` or `~~~` fences are never headings, so a `# comment` in a code example no longer replaces the real section name. A fence that is never closed is treated as ordinary text, so a stray marker cannot hide every later heading. Code pasted without fences cannot be recognised: its `#` comments are still read as headings.
+- **Re-upload existing documents.** Section labels are computed at upload. Documents uploaded before labels existed have none, and documents uploaded before paths and code-block skipping were added keep their old label (nearest heading only, possibly a code comment). Delete and upload them again to fix both vector search and reranking. For documents with no label, reranking already uses the stored file name.
 
 ---
 
@@ -395,11 +397,12 @@ How to read these results:
 
 ### Does adding the file name and heading help search?
 
-`rag_eval/contextual_chunks.py` tests 27 synthetic documents and 27 questions across four cases in one index:
+`rag_eval/contextual_chunks.py` tests 37 synthetic documents and 77 questions across five cases in one index:
 - **Handbooks (10)**: ten near-identical company handbooks (`alderworks_handbook.pdf` … `juniperbay_handbook.pdf`). Each names the company once in the opening intro, while the notice period sits in a later chunk that does not repeat the company name.
 - **Headings (6)**: one multi-section guide (`shared_benefits_guide.pdf`) whose duration sentences sit in continuation chunks after their section headings (`## Parental Leave`, `## Study Leave`, …).
 - **Opaque names (6)**: self-contained facts in files with unhelpful names (`scan_004.pdf`, `IMG_20260412.pdf`, …), to check that prepending a useless file name does not hurt.
 - **Misleading names (5)**: the real answer lives in an opaque file (`scan_021.pdf` … `scan_025.pdf`), while another file whose name mentions the same company (`cobalt_systems_parking_memo.pdf`) discusses a different topic.
+- **Nested sections (50)**: ten customer guides, each with the same `### Refunds` subsection under Germany, France, Spain, Italy and Poland. The refund period sits in a chunk that names neither the country nor the guide.
 
 Scoring is passage-level Recall@3: a hit counts only if the chunk is from the gold file *and* contains the gold answer value (returning a handbook's cover page does not count).
 
@@ -407,32 +410,40 @@ Scoring is passage-level Recall@3: a hit counts only if the chunk is from the go
 python -m rag_eval.contextual_chunks --k 3 --chunk-sizes 300 500 1000
 ```
 
-| Chunk size | Retriever | Indexed text | Handbooks R@3 (10) | Headings R@3 (6) | Opaque names R@3 (6) | Misleading names R@3 (5) |
-|---|---|---|---|---|---|---|
-| 300 | BM25 | Plain chunk | 0.30 | 0.50 | 1.00 | 1.00 |
-| 300 | TF-IDF | Plain chunk | 0.20 | 0.33 | 1.00 | 1.00 |
-| 300 | BM25 | File name | 1.00 | 0.50 | 1.00 | 1.00 |
-| 300 | TF-IDF | File name | 1.00 | 0.33 | 1.00 | 1.00 |
-| 300 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
-| 300 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
-| 500 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 |
-| 500 | TF-IDF | Plain chunk | 0.20 | 0.50 | 1.00 | 1.00 |
-| 500 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 |
-| 500 | TF-IDF | File name | 1.00 | 0.50 | 1.00 | 1.00 |
-| 500 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
-| 500 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
-| 1000 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 |
-| 1000 | TF-IDF | Plain chunk | 0.20 | 0.50 | 1.00 | 1.00 |
-| 1000 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 |
-| 1000 | TF-IDF | File name | 1.00 | 0.50 | 1.00 | 1.00 |
-| 1000 | BM25 | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
-| 1000 | TF-IDF | File name + heading | 1.00 | 1.00 | 1.00 | 1.00 |
+| Chunk size | Retriever | Indexed text | Handbooks R@3 (10) | Headings R@3 (6) | Opaque names R@3 (6) | Misleading names R@3 (5) | Nested sections R@3 (50) |
+|---|---|---|---|---|---|---|---|
+| 300 | BM25 | Plain chunk | 0.30 | 0.50 | 1.00 | 1.00 | 0.00 |
+| 300 | TF-IDF | Plain chunk | 0.20 | 0.33 | 1.00 | 1.00 | 0.00 |
+| 300 | BM25 | File name | 1.00 | 0.50 | 1.00 | 1.00 | 0.20 |
+| 300 | TF-IDF | File name | 1.00 | 0.33 | 1.00 | 1.00 | 0.20 |
+| 300 | BM25 | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.20 |
+| 300 | TF-IDF | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.20 |
+| 300 | BM25 | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 300 | TF-IDF | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 500 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 | 0.00 |
+| 500 | TF-IDF | Plain chunk | 0.20 | 0.33 | 1.00 | 1.00 | 0.00 |
+| 500 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 | 0.00 |
+| 500 | TF-IDF | File name | 1.00 | 0.33 | 1.00 | 1.00 | 0.38 |
+| 500 | BM25 | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.00 |
+| 500 | TF-IDF | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.38 |
+| 500 | BM25 | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 500 | TF-IDF | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 0.80 |
+| 1000 | BM25 | Plain chunk | 0.30 | 0.33 | 1.00 | 1.00 | 0.00 |
+| 1000 | TF-IDF | Plain chunk | 0.20 | 0.50 | 1.00 | 1.00 | 0.00 |
+| 1000 | BM25 | File name | 1.00 | 0.33 | 1.00 | 1.00 | 0.20 |
+| 1000 | TF-IDF | File name | 1.00 | 0.50 | 1.00 | 1.00 | 0.20 |
+| 1000 | BM25 | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.20 |
+| 1000 | TF-IDF | File name + nearest heading | 1.00 | 1.00 | 1.00 | 1.00 | 0.20 |
+| 1000 | BM25 | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 1000 | TF-IDF | File name + full path | 1.00 | 1.00 | 1.00 | 1.00 | 0.62 |
 
 How to read these results:
 - **This corpus was built to show the problem.** Real OpenAI embeddings and Cohere reranking were not run and will give different numbers.
-- **File name and heading solve different failures.** The file name brings the ten handbooks from 0.20–0.30 to 1.00, while leaving multi-section continuations inside one file at 0.33–0.50. Adding the nearest heading brings those continuations to 1.00 as well.
-- **Unhelpful and misleading file names did not regress here**, staying at 1.00 across all three chunk sizes and both retrievers (including at `--k 1`).
-- **At `--k 1` and chunk size 1,000, TF-IDF is sensitive to extra header terms.** On the handbooks, TF-IDF Recall@1 moves from 0.00 (plain) to 0.40 (file name) and 0.20 (file name + heading) because each handbook's cover chunk mentions the company twice and the final chunk starts in overlap from the preceding section; BM25 reaches 1.00 in both contextual modes, and both retrievers reach 1.00 by `k=3`.
+- **File name, heading and path solve different failures.** The file name brings the ten handbooks from 0.20–0.30 to 1.00, while leaving multi-section continuations inside one file at 0.33–0.50. Adding the nearest heading brings those continuations to 1.00 as well. When a subsection repeats under several parents, the nearest heading adds nothing over the file name (0.00–0.38 for both); the full path reaches 0.62–1.00.
+- **Unhelpful and misleading file names did not regress here**, staying at 1.00 across all three chunk sizes and both retrievers (including at `--k 1`), with the full path as well.
+- **The path finds the right section, not always the right passage in it.** Every chunk of a section carries the same path, so they compete. At `--k 1` the nested case reaches only 0.34–0.40 at chunk size 300 and 0.00 at 500 and 1,000. The app keeps three passages after reranking, so k=3 is the closer comparison.
+- **The path has a cost at `--k 1` and chunk size 1,000.** TF-IDF Recall@1 on the handbooks drops from 0.80 (nearest heading) to 0.50 (full path), because the extra words dilute the company name. BM25 stays at 1.00, and both reach 1.00 by k=3.
+- **Do not compare these numbers with earlier versions of this table.** All cases share one index, so adding the ten guides changed word weights and some scores in the other columns.
 
 ---
 
