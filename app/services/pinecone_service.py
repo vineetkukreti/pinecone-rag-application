@@ -168,6 +168,55 @@ def check_connection() -> bool:
         return False
 
 
+def _read_field(obj, key: str, default=None):
+    """Read a field from either a dict-like Pinecone response or an attribute object."""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    if hasattr(obj, key):
+        return getattr(obj, key)
+    getter = getattr(obj, "get", None)
+    if callable(getter):
+        return getter(key, default)
+    return default
+
+
+def _extract_vector_count(stats, namespace: str = "") -> int | None:
+    """Extract the vector count for ``namespace`` from a describe_index_stats() reply."""
+    if stats is None:
+        return None
+
+    namespaces = _read_field(stats, "namespaces")
+    if isinstance(namespaces, dict) and namespaces:
+        if namespace in namespaces:
+            ns_count = _read_field(namespaces[namespace], "vector_count")
+            if ns_count is not None:
+                return int(ns_count)
+        else:
+            return 0
+    elif namespace:
+        return 0
+
+    total = _read_field(stats, "total_vector_count")
+    return int(total) if total is not None else None
+
+
+def get_index_vector_count(namespace: str = "") -> int | None:
+    """
+    Return the number of vectors currently stored in the Pinecone index,
+    or ``None`` if stats cannot be read.
+
+    Uses the cached index handle or opens a handle directly without calling
+    ``create_index`` so diagnostics and health checks never mutate Pinecone.
+    """
+    try:
+        index = _cached_index if _cached_index is not None else _pc.Index(settings.pinecone_index_name)
+        stats = index.describe_index_stats()
+        return _extract_vector_count(stats, namespace=namespace)
+    except Exception:
+        logger.exception("Failed to read Pinecone index stats")
+        return None
+
+
 @dataclass
 class VectorRecord:
     """Helper to construct a vector record for upserting."""

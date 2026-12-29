@@ -3,6 +3,7 @@ Pydantic schemas for request validation and response serialization.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -86,6 +87,10 @@ class SourceReference(BaseModel):
     text_preview: str
 
 
+NoAnswerReason = Literal["no_documents", "index_missing_data", "no_match"]
+HealthStatus = Literal["healthy", "degraded"]
+
+
 class ChatResponse(BaseModel):
     """Schema for chat/query responses."""
 
@@ -104,6 +109,15 @@ class ChatResponse(BaseModel):
         description="File names in the answer that are not among the sources. A document may "
                     "mention another file, so this is a prompt to check, not proof of an error.",
     )
+    no_answer_reason: NoAnswerReason | None = Field(
+        None,
+        description=(
+            "Why no answer could be generated from the uploaded documents: "
+            "'no_documents' (nothing ready in the database), "
+            "'index_missing_data' (database has ready chunks, but Pinecone has no vectors), "
+            "or 'no_match' (search found nothing above the relevance threshold)."
+        ),
+    )
 
 
 # ─── Health Check ────────────────────────────────────────────────
@@ -112,7 +126,15 @@ class ChatResponse(BaseModel):
 class HealthResponse(BaseModel):
     """Schema for the health check endpoint."""
 
-    status: str
+    status: HealthStatus
     pinecone_connected: bool
     total_documents: int
     total_chunks: int
+    pinecone_vector_count: int | None = Field(
+        None,
+        description="Vector count reported by the Pinecone index, or null when unreachable.",
+    )
+    issues: list[str] = Field(
+        default_factory=list,
+        description="Reasons why status is 'degraded'; empty when 'healthy'.",
+    )

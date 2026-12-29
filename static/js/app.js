@@ -732,19 +732,33 @@ async function checkHealth() {
         // Update connection status
         const statusDot = elements.connectionStatus.querySelector('.status-dot');
         const statusText = elements.connectionStatus.querySelector('.status-text');
+        const issues = Array.isArray(data.issues) ? data.issues : [];
 
-        if (data.pinecone_connected) {
-            statusDot.className = 'status-dot connected';
-            statusText.textContent = 'Connected';
-        } else {
+        if (!data.pinecone_connected) {
             statusDot.className = 'status-dot disconnected';
             statusText.textContent = 'Disconnected';
+            elements.connectionStatus.title = issues.join(' ') || 'Pinecone is disconnected';
+        } else if (data.status === 'degraded') {
+            statusDot.className = 'status-dot degraded';
+            statusText.textContent = 'Degraded';
+            elements.connectionStatus.title = issues.join(' ') || 'Search index is degraded';
+        } else {
+            statusDot.className = 'status-dot connected';
+            statusText.textContent = 'Connected';
+            elements.connectionStatus.title = '';
         }
 
         // Update footer stats
         elements.statDocuments.textContent = `📁 ${data.total_documents} document${data.total_documents !== 1 ? 's' : ''}`;
         elements.statChunks.textContent = `🧩 ${data.total_chunks} chunks`;
-        elements.statPinecone.textContent = `🌲 Pinecone: ${data.pinecone_connected ? 'connected' : 'disconnected'}`;
+        if (!data.pinecone_connected) {
+            elements.statPinecone.textContent = '🌲 Pinecone: disconnected';
+        } else if (data.status === 'degraded') {
+            const detail = data.pinecone_vector_count === 0 ? ' (0 vectors)' : '';
+            elements.statPinecone.textContent = `🌲 Pinecone: degraded${detail}`;
+        } else {
+            elements.statPinecone.textContent = '🌲 Pinecone: connected';
+        }
 
     } catch (error) {
         console.error('Health check error:', error);
