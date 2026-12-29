@@ -111,7 +111,12 @@ class TfidfCosineRetriever(ScoredRetriever):
             df.update(f.keys())
         n = len(self.ids)
         self.idf = {t: math.log((1 + n) / (1 + d)) + 1 for t, d in df.items()}
-        self.vecs = [self._vector(f) for f in feats]
+        # Feature -> [(chunk position, weight)], so a search only visits chunks
+        # that share a feature with the query.
+        self.postings: dict[str, list[tuple[int, float]]] = {}
+        for i, f in enumerate(feats):
+            for t, w in self._vector(f).items():
+                self.postings.setdefault(t, []).append((i, w))
 
     def _features(self, text: str) -> Counter[str]:
         toks = tokenize(text)
@@ -129,7 +134,11 @@ class TfidfCosineRetriever(ScoredRetriever):
 
     def search(self, query: str, k: int) -> list[ScoredHit]:
         q = self._vector(self._features(query))
-        scores = [(sum(w * v.get(t, 0.0) for t, w in q.items()), i) for i, v in enumerate(self.vecs)]
+        products: dict[int, list[float]] = {}
+        for t, w in q.items():
+            for i, v in self.postings[t]:
+                products.setdefault(i, []).append(w * v)
+        scores = [(sum(p), i) for i, p in products.items()]
         scores.sort(key=lambda x: (-x[0], x[1]))
         return [(self.ids[i], self.texts[self.ids[i]], s) for s, i in scores[:k] if s > 0]
 
