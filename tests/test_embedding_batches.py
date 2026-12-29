@@ -57,6 +57,7 @@ def embedder(monkeypatch):
     """Yield (generate_embeddings_batch, fake client) with the SDK faked."""
     fake = FakeEmbeddings()
     sdk = ModuleType("openai")
+    sdk.APITimeoutError = TimeoutError
     sdk.OpenAI = lambda **kwargs: NS(embeddings=fake)
     monkeypatch.setitem(sys.modules, "openai", sdk)
 

@@ -10,7 +10,8 @@ import logging
 from collections.abc import Generator
 from dataclasses import dataclass
 
-from openai import OpenAI
+from httpx import TimeoutException
+from openai import APITimeoutError, OpenAI
 
 from app.config import settings
 from app.schemas.document import ChatResponse, ChatTurn, NoAnswerReason, SourceReference
@@ -25,7 +26,11 @@ from app.utils.helpers import timed
 logger = logging.getLogger(__name__)
 
 # Initialize OpenAI client for chat completions
-_client = OpenAI(api_key=settings.openai_api_key)
+_client = OpenAI(
+    api_key=settings.openai_api_key,
+    timeout=settings.answer_timeout_seconds,
+    max_retries=0,
+)
 
 
 @dataclass(frozen=True)
@@ -163,6 +168,8 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
             unlisted_files=_unlisted_files(answer, sources),
         )
 
+    except APITimeoutError as e:
+        raise RuntimeError("Answer generation timed out. Please try again.") from e
     except Exception as e:
         logger.exception("Failed to generate chat response")
         raise RuntimeError(f"Chat completion failed: {str(e)}") from e
@@ -246,6 +253,9 @@ def process_query_stream(
         yield _sse_event({"type": "done"})
         logger.info(f"Streaming complete with {len(sources)} sources")
 
+    # After response headers arrive, stream reads can raise HTTPX errors directly.
+    except (APITimeoutError, TimeoutException):
+        yield _sse_event({"type": "error", "message": "Answer stream timed out. Please try again."})
     except Exception as e:
         logger.exception("Streaming chat completion failed")
         yield _sse_event({"type": "error", "message": str(e)})

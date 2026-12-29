@@ -12,7 +12,7 @@ import logging
 from collections.abc import Iterator
 from functools import lru_cache
 
-from openai import OpenAI
+from openai import APITimeoutError, OpenAI
 
 from app.config import settings
 from app.utils.helpers import timed
@@ -20,7 +20,11 @@ from app.utils.helpers import timed
 logger = logging.getLogger(__name__)
 
 # Initialize OpenAI client
-_client = OpenAI(api_key=settings.openai_api_key)
+_client = OpenAI(
+    api_key=settings.openai_api_key,
+    timeout=settings.embedding_timeout_seconds,
+    max_retries=0,
+)
 
 # Limits OpenAI documents for one embeddings request:
 # https://developers.openai.com/api/reference/resources/embeddings/methods/create/
@@ -84,6 +88,8 @@ def generate_embedding(text: str) -> tuple[float, ...]:
         )
         # Return as tuple for LRU cache hashability
         return tuple(response.data[0].embedding)
+    except APITimeoutError as e:
+        raise RuntimeError("Embedding request timed out. Please try again.") from e
     except Exception as e:
         logger.exception(f"Failed to generate embedding for text ({len(text)} chars)")
         raise RuntimeError(f"Embedding generation failed: {str(e)}") from e
@@ -126,6 +132,8 @@ def generate_embeddings_batch(texts: list[str]) -> list[list[float]]:
                 )
             all_embeddings.extend(item.embedding for item in sorted_data)
             logger.info(f"Generated embeddings for batch {number} ({len(batch)} texts)")
+        except APITimeoutError as e:
+            raise RuntimeError("Embedding request timed out. Please try again.") from e
         except Exception as e:
             logger.exception(
                 f"Failed to generate embeddings for batch {number} "
