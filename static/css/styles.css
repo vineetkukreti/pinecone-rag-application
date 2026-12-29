@@ -197,6 +197,12 @@ body {
     box-shadow: 0 0 6px var(--color-success);
 }
 
+.status-dot.degraded {
+    background: var(--color-warning);
+    animation: none;
+    box-shadow: 0 0 6px var(--color-warning);
+}
+
 .status-dot.disconnected {
     background: var(--color-danger);
     animation: none;

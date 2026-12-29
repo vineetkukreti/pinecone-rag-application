@@ -112,6 +112,7 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 │   │   ├── chunk_context.py      # File name and section path context for search
 │   │   ├── embedding_service.py  # OpenAI embedding generation
 │   │   ├── pinecone_service.py   # Pinecone vector operations
+│   │   ├── index_health.py       # No-answer diagnosis and DB/Pinecone health check
 │   │   ├── reranker_service.py   # Cohere reranking
 │   │   ├── question_rewriter.py  # Makes follow-up questions stand alone
 │   │   ├── answer_prompt.py      # Passage layout and file name check
@@ -450,7 +451,7 @@ How to read these results:
 
 ## 🧪 Tests and failure behaviour
 
-`python -m pytest -q` covers the chunker, chunk context (`tests/test_chunk_context.py`), the evaluation harness (including the paired comparison, unanswerable-question, follow-up, and contextual-chunk suites) and the chat pipeline. The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
+`python -m pytest -q` covers the chunker, chunk context (`tests/test_chunk_context.py`), the evaluation harness (including the paired comparison, unanswerable-question, follow-up, and contextual-chunk suites), the chat pipeline, and index-health diagnostics (`tests/test_index_health.py`). The pipeline tests (`tests/test_chat_pipeline.py`) replace the OpenAI, Pinecone and Cohere SDKs with in-memory fakes, so they need no keys, make no network calls, and say nothing about answer quality. `tests/test_embedding_batches.py` embeds synthetic documents of 1.2 million characters through a fake client that enforces OpenAI's documented request limits; the real API was not called. `tests/test_answer_prompt.py` puts fake labels, tags and questions into documents and checks that each stays inside its own passage.
 
 | Failure | Behaviour |
 |---|---|
@@ -460,7 +461,8 @@ How to read these results:
 | OpenAI returns fewer or more embeddings than chunks sent | The upload fails with HTTP 500 instead of silently dropping chunks. |
 | Rewriting a follow-up fails, times out (10 s per attempt) or returns something unusable | The question is searched as typed and a warning is logged. |
 | The answer names a file that is not one of its sources | The answer is still shown, with a warning that lists the name. |
-| No chunk scores above the similarity threshold | A fixed "couldn't find any relevant information" reply, with no call to write an answer. |
+| Search returns no usable passages | No LLM call is made. `/query` sets `no_answer_reason` (and `/stream` includes it in the `done` event) to one of `no_documents` (nothing ready yet, including uploads still processing), `index_missing_data` (database has ready chunks, but Pinecone has 0 vectors), or `no_match` (Pinecone has vectors, but none cleared `score_threshold`), with a matching message. |
+| Pinecone is unreachable, its index stats fail, or the database has ready chunks while Pinecone has 0 vectors | `/api/health` reports `status: "degraded"` alongside `pinecone_vector_count` and `issues`, and the UI header shows **Degraded** or **Disconnected**. Uploads still in `processing` (or failed with `error`) do not trigger degraded status. |
 
 `tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It also checks which earlier turns the page sends with a follow-up. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
 

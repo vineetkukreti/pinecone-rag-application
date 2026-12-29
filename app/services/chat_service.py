@@ -8,14 +8,16 @@ Supports both blocking and streaming (SSE) response modes for fast perceived lat
 import json
 import logging
 from collections.abc import Generator
+from dataclasses import dataclass
 
 from openai import OpenAI
 
 from app.config import settings
-from app.schemas.document import ChatResponse, ChatTurn, SourceReference
+from app.schemas.document import ChatResponse, ChatTurn, NoAnswerReason, SourceReference
 from app.services.answer_prompt import build_messages, find_unlisted_files
 from app.services.embedding_service import generate_embedding
-from app.services.pinecone_service import query_vectors
+from app.services.index_health import diagnose_no_answer, read_store_state
+from app.services.pinecone_service import get_index_vector_count, query_vectors
 from app.services.question_rewriter import to_standalone_question
 from app.services.reranker_service import rerank
 from app.utils.helpers import timed
@@ -26,13 +28,21 @@ logger = logging.getLogger(__name__)
 _client = OpenAI(api_key=settings.openai_api_key)
 
 
+@dataclass(frozen=True)
+class _RetrievalResult:
+    sources: list[SourceReference]
+    matches: list[dict]
+    raw_match_count: int
+
+
 @timed
-def _retrieve_context(question: str) -> tuple[list[SourceReference], list[dict]]:
+def _retrieve_context(question: str) -> _RetrievalResult:
     """
     Shared retrieval logic: embed the question, search Pinecone, rerank.
 
     Returns:
-        Tuple of (source_references, matches), both in the order shown to the model.
+        _RetrievalResult with source references, matches in prompt order,
+        and the raw match count returned by Pinecone before threshold filtering.
     """
     # Step 1: Generate query embedding (cached via LRU)
     query_embedding = generate_embedding(question)
@@ -43,13 +53,15 @@ def _retrieve_context(question: str) -> tuple[list[SourceReference], list[dict]]
         top_k=settings.top_k_results,
     )
 
+    raw_match_count = len(matches)
+
     # Step 3: Filter by score threshold — skip low-relevance results
     filtered_matches = [
         m for m in matches if m["score"] >= settings.score_threshold
     ]
 
     if not filtered_matches:
-        return [], []
+        return _RetrievalResult(sources=[], matches=[], raw_match_count=raw_match_count)
 
     # Step 4: Rerank using cross-encoder for more accurate relevance scoring
     reranked_matches = rerank(question, filtered_matches)
@@ -71,7 +83,23 @@ def _retrieve_context(question: str) -> tuple[list[SourceReference], list[dict]]
             text_preview=chunk_text[:200] + "..." if len(chunk_text) > 200 else chunk_text,
         ))
 
-    return sources, reranked_matches
+    return _RetrievalResult(
+        sources=sources,
+        matches=reranked_matches,
+        raw_match_count=raw_match_count,
+    )
+
+
+def _no_answer_reply(raw_match_count: int) -> tuple[NoAnswerReason, str]:
+    """Explain why retrieval produced no usable passages."""
+    if raw_match_count > 0:
+        return diagnose_no_answer(raw_match_count=raw_match_count)
+    store_state = read_store_state()
+    return diagnose_no_answer(
+        raw_match_count=0,
+        store_state=store_state,
+        get_vector_count=get_index_vector_count,
+    )
 
 
 @timed
@@ -98,16 +126,19 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
     standalone = to_standalone_question(question, history or [])
     rewritten = standalone if standalone != question else None
 
-    sources, matches = _retrieve_context(standalone)
+    retrieval = _retrieve_context(standalone)
 
-    if not matches:
+    if not retrieval.matches:
+        reason, message = _no_answer_reply(retrieval.raw_match_count)
         return ChatResponse(
-            answer="I couldn't find any relevant information in the uploaded documents. "
-                   "Please make sure you've uploaded documents related to your question.",
+            answer=message,
             sources=[],
             tokens_used=0,
             rewritten_question=rewritten,
+            no_answer_reason=reason,
         )
+
+    sources, matches = retrieval.sources, retrieval.matches
 
     try:
         response = _client.chat.completions.create(
@@ -148,7 +179,7 @@ def process_query_stream(
         - "data: {"type": "sources", "sources": [...]}\n\n"  (before the answer)
         - "data: {"type": "token", "content": "..."}\n\n"    (each token)
         - "data: {"type": "unlisted_files", "names": [...]}\n\n" (only if there are any)
-        - "data: {"type": "done", "tokens_used": N}\n\n"     (final event)
+        - "data: {"type": "done", "tokens_used": N, "no_answer_reason": ...}\n\n" (final event)
         - "data: {"type": "error", "message": "..."}\n\n"    (on error)
 
     Args:
@@ -167,20 +198,26 @@ def process_query_stream(
     # The HTTP 200 is already sent by the time this generator runs, so a
     # retrieval failure can only reach the client as an SSE error event.
     try:
-        sources, matches = _retrieve_context(standalone)
+        retrieval = _retrieve_context(standalone)
     except Exception as e:
         logger.exception("Retrieval failed during streaming query")
         yield _sse_event({"type": "error", "message": str(e)})
         return
 
-    if not matches:
+    if not retrieval.matches:
+        reason, message = _no_answer_reply(retrieval.raw_match_count)
         yield _sse_event({
             "type": "token",
-            "content": "I couldn't find any relevant information in the uploaded documents. "
-                       "Please make sure you've uploaded documents related to your question.",
+            "content": message,
         })
-        yield _sse_event({"type": "done", "tokens_used": 0})
+        yield _sse_event({
+            "type": "done",
+            "tokens_used": 0,
+            "no_answer_reason": reason,
+        })
         return
+
+    sources, matches = retrieval.sources, retrieval.matches
 
     # Send sources first so the frontend can display them
     yield _sse_event({

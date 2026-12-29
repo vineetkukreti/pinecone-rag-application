@@ -14,10 +14,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import BASE_DIR, settings
 from app.database import create_tables, get_db
-from app.models.document import Chunk, Document
 from app.routers import chat, documents
 from app.schemas.document import HealthResponse
-from app.services.pinecone_service import check_connection
+from app.services.index_health import build_health_report
 from app.utils.helpers import setup_logging
 
 # Configure logging
@@ -89,14 +88,6 @@ def health_check():
     """Check system health: database connectivity, Pinecone status, and stats."""
     db = next(get_db())
     try:
-        total_docs = db.query(Document).count()
-        total_chunks = db.query(Chunk).count()
+        return build_health_report(db=db)
     finally:
         db.close()
-
-    return HealthResponse(
-        status="healthy",
-        pinecone_connected=check_connection(),
-        total_documents=total_docs,
-        total_chunks=total_chunks,
-    )
