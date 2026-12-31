@@ -73,6 +73,10 @@
         result.rewrites = all('.message-rewrite').map((e) => e.textContent);
         result.rewriteElements = all('.message-rewrite .rewrite-text *').length;
 
+        // One entry per answer that lists sources; null when there is no note.
+        result.rerankNotes = all('.message-sources').map(
+            (e) => e.querySelector('.sources-note')?.textContent ?? null);
+
         result.unlisted = all('.unlisted-names').map((e) => e.textContent);
         result.unlistedElements = all('.unlisted-names *').length;
 

@@ -6,16 +6,29 @@ that are more accurate than cosine similarity from bi-encoder embeddings.
 
 Reranking improves ordering but is not needed to answer a question, so it is
 optional: with no API key, no `cohere` package, or a failing API call, matches
-keep their vector-search order instead of failing the query.
+keep their vector-search order instead of failing the query. The result says
+whether reranking ran, so the caller can tell the user.
 """
 
 import logging
+from dataclasses import dataclass
 from functools import lru_cache
 
+import httpx  # always installed: the openai and cohere SDKs both need it
+
 from app.config import settings
+from app.schemas.document import RerankStatus
 from app.services.chunk_context import search_text_from_metadata
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RerankResult:
+    """The passages to use, and whether their order came from the reranker."""
+
+    matches: list[dict]
+    status: RerankStatus | None  # None when there was nothing to rerank
 
 
 @lru_cache(maxsize=1)
@@ -29,7 +42,7 @@ def _get_client():
     )
 
 
-def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[dict]:
+def rerank(query: str, matches: list[dict], top_n: int | None = None) -> RerankResult:
     """
     Rerank Pinecone matches using Cohere's rerank API.
 
@@ -43,18 +56,19 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
                Defaults to settings.rerank_top_n.
 
     Returns:
-        Reranked list of match dicts, trimmed to top_n, with 'rerank_score' added.
-        If reranking is unavailable, the first top_n matches in their original
-        order, without 'rerank_score'.
+        RerankResult. With status 'reranked', the matches are in the reranker's
+        order, trimmed to top_n, with 'rerank_score' added. With any other
+        status, they are the first top_n matches in their original order,
+        without 'rerank_score'.
     """
     if not matches:
-        return []
+        return RerankResult([], None)
 
     top_n = top_n or settings.rerank_top_n
 
     if not settings.cohere_api_key:
         logger.info("COHERE_API_KEY is not set; keeping vector-search order")
-        return matches[:top_n]
+        return RerankResult(matches[:top_n], "no_key")
 
     documents = [search_text_from_metadata(m.get("metadata", {})) for m in matches]
 
@@ -69,13 +83,28 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
             {**matches[result.index], "rerank_score": result.relevance_score}
             for result in response.results
         ]
-    except Exception:
+        if not reranked:
+            raise ValueError("the reranker returned no results")
+    except Exception as error:
         logger.warning("Reranking failed; keeping vector-search order", exc_info=True)
-        return matches[:top_n]
+        return RerankResult(matches[:top_n], _failure_status(error))
 
     logger.info(
         f"Reranked {len(matches)} chunks -> top {len(reranked)} "
         f"(scores: {[round(m['rerank_score'], 4) for m in reranked]})"
     )
 
-    return reranked
+    return RerankResult(reranked, "reranked")
+
+
+def _failure_status(error: Exception) -> RerankStatus:
+    """Sort a failure into a fixed label, so its raw text never leaves the log."""
+    if isinstance(error, ImportError):
+        return "not_installed"
+    # Cohere lets httpx's own timeout through, which is not a TimeoutError. A 408
+    # or 504 reply is an ApiError that carries the HTTP status.
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)) or (
+        getattr(error, "status_code", None) in (408, 504)
+    ):
+        return "timeout"
+    return "error"

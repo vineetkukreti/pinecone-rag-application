@@ -57,7 +57,7 @@ def ask_question_stream(request: ChatRequest):
     - `sources`: Source references (sent before the answer)
     - `token`: Individual token content
     - `unlisted_files`: File names in the answer that are not among the sources (only if any)
-    - `done`: Stream complete (includes `no_answer_reason` when no passages matched)
+    - `done`: Stream complete (includes `rerank_status`, or `no_answer_reason` when no passages matched)
     - `error`: Error occurred
     """
     try:

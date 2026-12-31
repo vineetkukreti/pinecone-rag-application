@@ -455,7 +455,9 @@ Response:
   ],
   "tokens_used": 456,
   "rewritten_question": null,
-  "unlisted_files": []
+  "unlisted_files": [],
+  "no_answer_reason": null,
+  "rerank_status": "reranked"
 }
 ```
 

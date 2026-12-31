@@ -85,7 +85,7 @@ The `rerank()` function:
 4. **Returns top N** — the `top_n` parameter tells Cohere to only return the highest-scoring results.
 
 ```python
-def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[dict]:
+def rerank(query: str, matches: list[dict], top_n: int | None = None) -> RerankResult:
     documents = [m["metadata"].get("chunk_text", "") for m in matches]
 
     try:
@@ -99,10 +99,10 @@ def rerank(query: str, matches: list[dict], top_n: int | None = None) -> list[di
             {**matches[result.index], "rerank_score": result.relevance_score}
             for result in response.results
         ]
-    except Exception:
-        return matches[:top_n]  # keep vector-search order
+    except Exception as error:
+        return RerankResult(matches[:top_n], _failure_status(error))  # keep vector-search order
 
-    return reranked
+    return RerankResult(reranked, "reranked")
 ```
 
 Each result from Cohere contains:
@@ -111,7 +111,7 @@ Each result from Cohere contains:
 
 ### When Cohere Is Unavailable
 
-Reranking is optional. If `COHERE_API_KEY` is empty, the `cohere` package is missing, or the call fails or times out, `rerank()` returns the first `top_n` matches in vector-search order, without a `rerank_score`. Ordering may be worse, but the question is still answered.
+Reranking is optional. If `COHERE_API_KEY` is empty, the `cohere` package is missing, or the call fails or times out, `rerank()` returns the first `top_n` matches in vector-search order, without a `rerank_score`. Ordering may be worse, but the question is still answered. `RerankResult.status` records what happened; the API returns it as `rerank_status` and the page shows a note (values are listed in the README).
 
 ### Integration Point (`app/services/chat_service.py`)
 
@@ -120,8 +120,8 @@ Reranking sits between vector search and context assembly in `_retrieve_context(
 ```python
 matches = query_vectors(query_embedding, top_k=10)          # Step 2
 filtered = [m for m in matches if m["score"] >= 0.1]        # Step 3
-reranked = rerank(question, filtered)                        # Step 4
-# Step 5: build context string from reranked matches
+reranking = rerank(question, filtered)                       # Step 4: .matches and .status
+# Step 5: build context string from reranking.matches
 ```
 
 Both `process_query()` (blocking) and `process_query_stream()` (SSE) use this shared retrieval function.
