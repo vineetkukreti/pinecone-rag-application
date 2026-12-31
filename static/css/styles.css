@@ -719,6 +719,13 @@ body {
     margin-bottom: var(--space-sm);
 }
 
+/* Shown when the reranker did not order the sources */
+.sources-note {
+    margin-bottom: var(--space-sm);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+}
+
 .source-item {
     display: flex;
     align-items: flex-start;

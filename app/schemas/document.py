@@ -88,6 +88,7 @@ class SourceReference(BaseModel):
 
 
 NoAnswerReason = Literal["no_documents", "index_missing_data", "no_match"]
+RerankStatus = Literal["reranked", "no_key", "not_installed", "timeout", "error"]
 HealthStatus = Literal["healthy", "degraded"]
 
 
@@ -116,6 +117,15 @@ class ChatResponse(BaseModel):
             "'no_documents' (nothing ready in the database), "
             "'index_missing_data' (database has ready chunks, but Pinecone has no vectors), "
             "or 'no_match' (search found nothing above the relevance threshold)."
+        ),
+    )
+    rerank_status: RerankStatus | None = Field(
+        None,
+        description=(
+            "Whether the reranker ordered the sources: 'reranked' if it did. Otherwise they are "
+            "in vector-search order because there is no Cohere key ('no_key'), the package is "
+            "missing ('not_installed'), or the call timed out ('timeout') or failed ('error'). "
+            "Null when no passage was found."
         ),
     )
 

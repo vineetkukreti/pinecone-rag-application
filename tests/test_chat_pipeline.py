@@ -11,6 +11,7 @@ import re
 import sys
 from types import ModuleType, SimpleNamespace as NS
 
+import httpx
 import pytest
 
 SERVICES = (
@@ -152,7 +153,7 @@ def test_reranked_order_reaches_sources_and_prompt(pipeline):
 
 def test_rerank_adds_score_without_mutating_input(pipeline):
     matches = [_match("a", 0.9), _match("b", 0.8), _match("c", 0.7), _match("d", 0.6)]
-    out = pipeline.reranker.rerank("q", matches, top_n=2)
+    out = pipeline.reranker.rerank("q", matches, top_n=2).matches
     assert [m["id"] for m in out] == ["d", "a"]
     assert [m["rerank_score"] for m in out] == pytest.approx([0.99, 0.89])
     assert all("rerank_score" not in m for m in matches)
@@ -178,6 +179,63 @@ def test_rerank_api_failure_keeps_vector_order(pipeline, caplog):
 def test_missing_cohere_package_keeps_vector_order(pipeline, monkeypatch):
     monkeypatch.setitem(sys.modules, "cohere", None)  # makes `import cohere` raise ImportError
     assert _names(pipeline.chat.process_query("q")) == ["a.txt", "b.txt", "c.txt"]
+
+
+class FakeApiError(Exception):
+    """Like cohere's ApiError: an HTTP error reply that carries its status."""
+
+    def __init__(self, status_code):
+        super().__init__(f"SECRET status {status_code}")
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "error, status",
+    [
+        (None, "reranked"),
+        # What cohere 5.21.1 raised for a silent server and for each HTTP status.
+        (httpx.ReadTimeout("SECRET"), "timeout"),
+        (FakeApiError(504), "timeout"),
+        (FakeApiError(408), "timeout"),
+        (FakeApiError(401), "error"),
+        (FakeApiError(429), "error"),
+        (httpx.ConnectError("SECRET"), "error"),
+        (TimeoutError("SECRET"), "timeout"),
+    ],
+)
+def test_both_modes_say_whether_reranking_ran(pipeline, error, status):
+    pipeline.vendors.rerank_error = error
+    response = pipeline.chat.process_query("q")
+    events = _events(pipeline)
+    assert response.rerank_status == events[-1]["rerank_status"] == status
+    assert response.answer == "Hello"
+    assert "".join(e["content"] for e in events if e["type"] == "token") == "Hello"
+    expected = ["d.txt", "a.txt", "b.txt"] if error is None else ["a.txt", "b.txt", "c.txt"]
+    assert _names(response) == expected
+    assert "SECRET" not in response.model_dump_json() + json.dumps(events)
+
+
+def test_missing_key_and_missing_package_are_told_apart(pipeline, monkeypatch):
+    monkeypatch.setitem(sys.modules, "cohere", None)
+    assert pipeline.chat.process_query("q").rerank_status == "not_installed"
+    pipeline.set_cohere_key("")
+    assert pipeline.chat.process_query("q").rerank_status == "no_key"
+    assert _events(pipeline)[-1] == {"type": "done", "rerank_status": "no_key"}
+
+
+@pytest.mark.parametrize("order", [[], [99]])
+def test_unusable_reranker_reply_keeps_vector_order(pipeline, order):
+    # An empty reply used to drop every passage and claim that nothing matched.
+    pipeline.vendors.rerank_order = order
+    response = pipeline.chat.process_query("q")
+    assert _names(response) == ["a.txt", "b.txt", "c.txt"]
+    assert (response.rerank_status, response.no_answer_reason) == ("error", None)
+
+
+def test_no_rerank_status_when_no_passage_was_found(pipeline):
+    pipeline.vendors.matches = [_match("noise", 0.05)]
+    assert pipeline.chat.process_query("q").rerank_status is None
+    assert pipeline.vendors.rerank_calls == []
 
 
 def test_cohere_client_is_reused_and_has_a_timeout(pipeline):

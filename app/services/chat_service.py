@@ -13,7 +13,13 @@ from dataclasses import dataclass
 from openai import OpenAI
 
 from app.config import settings
-from app.schemas.document import ChatResponse, ChatTurn, NoAnswerReason, SourceReference
+from app.schemas.document import (
+    ChatResponse,
+    ChatTurn,
+    NoAnswerReason,
+    RerankStatus,
+    SourceReference,
+)
 from app.services.answer_prompt import build_messages, find_unlisted_files
 from app.services.embedding_service import generate_embedding
 from app.services.index_health import diagnose_no_answer, read_store_state
@@ -33,6 +39,7 @@ class _RetrievalResult:
     sources: list[SourceReference]
     matches: list[dict]
     raw_match_count: int
+    rerank_status: RerankStatus | None = None
 
 
 @timed
@@ -42,7 +49,8 @@ def _retrieve_context(question: str) -> _RetrievalResult:
 
     Returns:
         _RetrievalResult with source references, matches in prompt order,
-        and the raw match count returned by Pinecone before threshold filtering.
+        the raw match count returned by Pinecone before threshold filtering,
+        and whether the reranker chose that order.
     """
     # Step 1: Generate query embedding (cached via LRU)
     query_embedding = generate_embedding(question)
@@ -64,12 +72,12 @@ def _retrieve_context(question: str) -> _RetrievalResult:
         return _RetrievalResult(sources=[], matches=[], raw_match_count=raw_match_count)
 
     # Step 4: Rerank using cross-encoder for more accurate relevance scoring
-    reranked_matches = rerank(question, filtered_matches)
+    reranking = rerank(question, filtered_matches)
 
     # Step 5: Describe each match for the user
     sources = []
 
-    for match in reranked_matches:
+    for match in reranking.matches:
         metadata = match["metadata"]
         chunk_text = metadata.get("chunk_text", "")
         doc_name = metadata.get("document_name", "Unknown")
@@ -85,8 +93,9 @@ def _retrieve_context(question: str) -> _RetrievalResult:
 
     return _RetrievalResult(
         sources=sources,
-        matches=reranked_matches,
+        matches=reranking.matches,
         raw_match_count=raw_match_count,
+        rerank_status=reranking.status,
     )
 
 
@@ -161,6 +170,7 @@ def process_query(question: str, history: list[ChatTurn] | None = None) -> ChatR
             tokens_used=tokens_used,
             rewritten_question=rewritten,
             unlisted_files=_unlisted_files(answer, sources),
+            rerank_status=retrieval.rerank_status,
         )
 
     except Exception as e:
@@ -179,7 +189,8 @@ def process_query_stream(
         - "data: {"type": "sources", "sources": [...]}\n\n"  (before the answer)
         - "data: {"type": "token", "content": "..."}\n\n"    (each token)
         - "data: {"type": "unlisted_files", "names": [...]}\n\n" (only if there are any)
-        - "data: {"type": "done", "tokens_used": N, "no_answer_reason": ...}\n\n" (final event)
+        - "data: {"type": "done", "rerank_status": ...}\n\n" (final event; without passages it
+          has "tokens_used" and "no_answer_reason" instead)
         - "data: {"type": "error", "message": "..."}\n\n"    (on error)
 
     Args:
@@ -243,7 +254,7 @@ def process_query_stream(
 
         if unlisted := _unlisted_files(answer, sources):
             yield _sse_event({"type": "unlisted_files", "names": unlisted})
-        yield _sse_event({"type": "done"})
+        yield _sse_event({"type": "done", "rerank_status": retrieval.rerank_status})
         logger.info(f"Streaming complete with {len(sources)} sources")
 
     except Exception as e:

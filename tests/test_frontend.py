@@ -47,6 +47,21 @@ FILENAMES = [
 HOSTILE = "<img src=x onerror=window.pwned=1>\"'"
 
 
+# Sent with the answer to each question; "question" gets a server without the field.
+RERANK_STATUS = {
+    "streamed": "timeout",
+    "blocking": "no_key",
+    "fourth": "reranked",
+    "fifth": HOSTILE,
+}
+SOURCE = {
+    "document_name": HOSTILE,
+    "chunk_index": 0,
+    "relevance_score": 0.9,
+    "text_preview": HOSTILE,
+}
+
+
 def _find_browser():
     if configured := os.environ.get("RAG_TEST_BROWSER"):
         return configured
@@ -120,26 +135,22 @@ def _make_handler(documents, deleted, results, chats):
             elif self.path == "/api/chat/query":
                 self.reply({
                     "answer": "blocking answer",
-                    "sources": [],
+                    "sources": [SOURCE],
+                    "rerank_status": RERANK_STATUS[request["question"]],
                     "rewritten_question": HOSTILE,
                     "unlisted_files": [HOSTILE],
                 })
             elif request["question"] == "blocking":
                 self.reply({"detail": "no streaming"}, status=500)
             elif self.path == "/api/chat/stream":
-                source = {
-                    "document_name": HOSTILE,
-                    "chunk_index": 0,
-                    "relevance_score": 0.9,
-                    "text_preview": HOSTILE,
-                }
                 events = [{"type": "rewrite", "question": HOSTILE}] if request["history"] else []
                 events += [
-                    {"type": "sources", "sources": [source]},
+                    {"type": "sources", "sources": [SOURCE]},
                     {"type": "token", "content": HOSTILE},
                     *([{"type": "unlisted_files", "names": [HOSTILE, "b.pdf"]}]
                       if request["question"] == "streamed" else []),
-                    {"type": "done"},
+                    {"type": "done", **({"rerank_status": RERANK_STATUS[request["question"]]}
+                                        if request["question"] in RERANK_STATUS else {})},
                 ]
                 stream = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
                 self.reply(stream.encode(), "text/event-stream")
@@ -256,3 +267,14 @@ def test_files_that_are_not_sources_are_shown_as_text(session):
     # Only the streamed and the blocking answer report any.
     assert result["unlisted"] == [f"{HOSTILE}, b.pdf", HOSTILE]
     assert result["unlistedElements"] == 0
+
+
+def test_sources_say_when_they_were_not_reranked(session):
+    result, _, _ = session
+    assert result["rerankNotes"] == [
+        None,  # a server that does not send the status
+        "In search order: the reranker took too long.",
+        "In search order: no reranker is set up.",  # blocking mode
+        None,  # reranked
+        None,  # an unknown status is not shown, so it cannot add markup either
+    ]

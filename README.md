@@ -455,7 +455,7 @@ How to read these results:
 
 | Failure | Behaviour |
 |---|---|
-| `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. |
+| `COHERE_API_KEY` unset, `cohere` not installed, or the rerank call fails or times out (10 s per attempt) | The question is still answered from the top 3 chunks in vector-search order. Failures are logged as warnings. `rerank_status` says why, and the page shows a note above the sources (see below). |
 | Embedding or Pinecone call fails | `/query` returns HTTP 500. `/stream` sends an `error` event. |
 | A document is too large for one embedding request (OpenAI allows 2,048 inputs and 300,000 tokens) | It is split over several requests. Size is counted in UTF-8 bytes, which can never underestimate tokens, so plain English takes about four times the minimum number of requests. |
 | OpenAI returns fewer or more embeddings than chunks sent | The upload fails with HTTP 500 instead of silently dropping chunks. |
@@ -464,7 +464,21 @@ How to read these results:
 | Search returns no usable passages | No LLM call is made. `/query` sets `no_answer_reason` (and `/stream` includes it in the `done` event) to one of `no_documents` (nothing ready yet, including uploads still processing), `index_missing_data` (database has ready chunks, but Pinecone has 0 vectors), or `no_match` (Pinecone has vectors, but none cleared `score_threshold`), with a matching message. |
 | Pinecone is unreachable, its index stats fail, or the database has ready chunks while Pinecone has 0 vectors | `/api/health` reports `status: "degraded"` alongside `pinecone_vector_count` and `issues`, and the UI header shows **Degraded** or **Disconnected**. Uploads still in `processing` (or failed with `error`) do not trigger degraded status. |
 
-`tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It also checks which earlier turns the page sends with a follow-up. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
+`tests/test_frontend.py` opens the real web page in headless Chromium against a stub API. It shows, deletes and cites documents whose names contain quotes, HTML and script, and checks that each name is displayed exactly and that none of it runs. It also checks which earlier turns the page sends with a follow-up, and the note shown when sources were not reranked. It needs Chrome, Chromium, Brave or Edge (or a Playwright Chromium) and is skipped if none is found. Set `RAG_TEST_BROWSER` to choose the browser.
+
+### Knowing when reranking did not run
+
+An answer built on search order looks the same as one built on reranked passages. `/query` therefore returns `rerank_status`, and `/stream` sends it in the `done` event:
+
+| `rerank_status` | Meaning | Note on the page |
+|---|---|---|
+| `reranked` | Cohere chose the order | none |
+| `no_key` | `COHERE_API_KEY` is not set | In search order: no reranker is set up. |
+| `not_installed` | The `cohere` package is missing | In search order: the reranker is not installed. |
+| `timeout` | No reply in time, or an HTTP 408 or 504 reply | In search order: the reranker took too long. |
+| `error` | Any other failure, including an empty reply | In search order: the reranker failed. |
+
+It is null in `/query`, and absent from `done`, when no passage was found. The error text itself stays in the server log. The status says who chose the order, not whether the answer is good: the effect of reranking on answers has not been measured here.
 
 ---
 

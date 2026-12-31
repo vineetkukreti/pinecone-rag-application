@@ -436,7 +436,7 @@ async function sendMessage(question) {
             }
 
             const data = await response.json();
-            appendMessage('assistant', data.answer, data.sources, data.rewritten_question, data.unlisted_files);
+            appendMessage('assistant', data.answer, data.sources, data.rewritten_question, data.unlisted_files, data.rerank_status);
             answer = data.answer;
         } catch (fallbackError) {
             removeTypingIndicator(typingId);
@@ -500,6 +500,7 @@ async function sendMessageStreaming(question, history, typingId) {
     let fullAnswer = '';
     let sources = [];
     let unlistedFiles = [];
+    let rerankStatus = null;
 
     // Read the SSE stream
     const reader = response.body.getReader();
@@ -536,8 +537,9 @@ async function sendMessageStreaming(question, history, typingId) {
                     unlistedFiles = data.names || [];
                 } else if (data.type === 'error') {
                     throw new Error(data.message);
+                } else if (data.type === 'done') {
+                    rerankStatus = data.rerank_status;
                 }
-                // 'done' type — stream is complete
             } catch (parseError) {
                 if (parseError.message && !parseError.message.includes('JSON')) {
                     throw parseError; // Re-throw non-parse errors
@@ -550,7 +552,7 @@ async function sendMessageStreaming(question, history, typingId) {
     // After stream completes, add the file name check and the sources below the answer
     contentDiv.insertAdjacentHTML('beforeend', buildUnlistedFilesHtml(unlistedFiles));
     if (sources.length > 0) {
-        const sourcesHtml = buildSourcesHtml(sources);
+        const sourcesHtml = buildSourcesHtml(sources, rerankStatus);
         contentDiv.insertAdjacentHTML('beforeend', sourcesHtml);
         scrollToBottom();
     }
@@ -575,10 +577,26 @@ function buildUnlistedFilesHtml(names) {
     return `<div class="message-unlisted">⚠️ Named in the answer but not one of its sources: <span class="unlisted-names">${list}</span></div>`;
 }
 
+// Why the sources are in search order. Unknown values show nothing.
+const NOT_RERANKED_REASONS = new Map([
+    ['no_key', 'no reranker is set up'],
+    ['not_installed', 'the reranker is not installed'],
+    ['timeout', 'the reranker took too long'],
+    ['error', 'the reranker failed'],
+]);
+
+/**
+ * Say when the sources were not reranked, because they look the same either way.
+ */
+function buildRerankNoteHtml(rerankStatus) {
+    const reason = NOT_RERANKED_REASONS.get(rerankStatus);
+    return reason ? `<div class="sources-note">In search order: ${reason}.</div>` : '';
+}
+
 /**
  * Build the HTML for source references (shared by streaming and blocking modes).
  */
-function buildSourcesHtml(sources) {
+function buildSourcesHtml(sources, rerankStatus = null) {
     if (!sources || sources.length === 0) return '';
 
     const sourceItems = sources.map(src => `
@@ -595,19 +613,20 @@ function buildSourcesHtml(sources) {
     return `
         <div class="message-sources">
             <div class="sources-label">📚 Sources</div>
+            ${buildRerankNoteHtml(rerankStatus)}
             ${sourceItems}
         </div>
     `;
 }
 
-function appendMessage(role, content, sources = [], rewrittenQuestion = null, unlistedFiles = []) {
+function appendMessage(role, content, sources = [], rewrittenQuestion = null, unlistedFiles = [], rerankStatus = null) {
     const messageDiv = document.createElement('div');
     messageDiv.className = `chat-message ${role}`;
 
     const avatarClass = role === 'user' ? 'user-avatar' : 'ai-avatar';
     const avatarEmoji = role === 'user' ? '👤' : '🤖';
 
-    const sourcesHtml = buildSourcesHtml(sources);
+    const sourcesHtml = buildSourcesHtml(sources, rerankStatus);
 
     // Format the content (convert markdown-like syntax)
     const formattedContent = formatMessageContent(content);
