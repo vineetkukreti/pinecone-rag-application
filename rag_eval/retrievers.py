@@ -156,6 +156,10 @@ class RRFHybridRetriever(ScoredRetriever):
         self.retrievers, self.rrf_k, self.depth = retrievers, rrf_k, depth
 
     def search(self, query: str, k: int) -> list[ScoredHit]:
+        return self.rank_candidates(query, k)[:k]
+
+    def rank_candidates(self, query: str, k: int) -> list[ScoredHit]:
+        """Keep the full fused ranking for the same candidate pool as search(k)."""
         scores: dict[str, float] = {}
         texts: dict[str, str] = {}
         order: dict[str, int] = {}
@@ -165,4 +169,4 @@ class RRFHybridRetriever(ScoredRetriever):
                 texts[cid] = text
                 order.setdefault(cid, len(order))
         ranked = sorted(scores, key=lambda c: (-scores[c], order[c]))
-        return [(c, texts[c], scores[c]) for c in ranked[:k]]
+        return [(c, texts[c], scores[c]) for c in ranked]

@@ -327,6 +327,20 @@ How to read these results:
 
 This corpus therefore cannot show whether fusion helps at k=1. An earlier version of this README said that RRF "recovers BM25's ranking"; that was this tie-break. Weighted fusion or a third retriever would break the ties.
 
+### How much recall depends on breaking ties?
+
+Run `python -m rag_eval.ties` for the hard corpus (100 questions, chunk size 140, overlap 20). The audit keeps each retriever's scores fixed and varies only the order of chunks with exactly equal scores at the cutoff.
+
+| Retriever | Observed recall@1 | Uniform ties | Worst | Best | Sensitive questions |
+|---|---|---|---|---|---|
+| BM25 | 0.900 | 0.900 | 0.900 | 0.900 | 0 |
+| TF-IDF | 0.820 | 0.820 | 0.820 | 0.820 | 0 |
+| Hybrid | 0.900 | 0.860 | 0.820 | 0.900 | 8 |
+
+BM25-first fusion gets all eight sensitive questions right. Uniformly shuffling the tied chunks would cost four correct document hits on average. With `python -m rag_eval.ties --k 3`, all three reach 1.000 document recall under every tie order.
+
+The bounds choose the least or most favorable order per question. A question is sensitive if these choices change whether the gold document appears. For uniform ties, a gold chunk above the tie guarantees a hit. Otherwise, with **s** slots left, **n** tied chunks and **m** of them from other documents, the hit probability is `1 - C(m,s) / C(n,s)`, counting subsets without replacement. Hybrid keeps its original candidate pool and input ranks fixed. These results measure final ranking sensitivity on synthetic data only.
+
 ### Unanswerable questions and the score threshold
 
 The app refuses to answer when no chunk scores at least `score_threshold`. This test asks whether such a gate can tell "the answer is not in the index" from "the answer is here". It deletes the gold documents of 20 of the 50 cities, keeps their questions, and checks that none of the deleted answers appears anywhere in the remaining text. Removing evidence and checking for leaks is the approach of [arXiv:2612.28091](https://arxiv.org/abs/2612.28091), which applied it to PubMedQA.
