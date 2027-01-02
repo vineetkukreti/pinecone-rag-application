@@ -93,6 +93,38 @@ def test_choose_threshold_separates_and_stays_off_when_useless():
     assert un.choose_threshold(inverted) == 0.0
 
 
+def test_hybrid_gate_preserves_fused_order_and_uses_per_hit_cosine():
+    split = un.remove_evidence()
+    chunks = chunk_corpus(split.docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP)
+    retriever = un.HybridTfidfGate(chunks)
+    fused = un.RETRIEVERS["hybrid"][1](chunks)
+    for query in split.answerable + split.unanswerable:
+        hits = retriever.search(query.question, 3)
+        assert [(cid, text) for cid, text, _ in hits] == fused(query.question, 3)
+        cosine = {cid: score for cid, _, score in retriever.tfidf.search(query.question, len(chunks))}
+        assert [score for cid, _, score in hits] == [cosine.get(cid, 0.0) for cid, _, _ in hits]
+
+
+def test_gate_tuning_uses_max_cosine_even_when_first_hit_scores_lower():
+    cases = [
+        _case(True, ("Velora founded in 1313.", 0.2), ("Velora founded in 1200.", 0.8)),
+        _case(False, ("Velora founded in 1313.", 0.4)),
+    ]
+    threshold = un.choose_threshold(cases)
+    assert threshold == pytest.approx(0.6)
+    result = un.evaluate_gate(cases, threshold)
+    assert (result.answer_accuracy, result.false_answer_rate, result.false_refusal_rate) == (1, 0, 0)
+
+
+def test_constant_gate_score_stays_off_and_empty_hits_still_refuse():
+    hit = ("Velora founded in 1200.", 0.5)
+    cases = [_case(True, hit), _case(False, hit)]
+    threshold = un.choose_threshold(cases)
+    assert threshold == 0.0
+    assert un.evaluate_gate(cases, threshold).false_answer_rate == 1.0
+    assert un.gated_answer(_case(False), threshold) == ""
+
+
 def test_tuning_and_held_out_share_no_city():
     split = un.remove_evidence()
     cases = un.collect(split, BM25Retriever(chunk_corpus(split.docs, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP)), 3)
@@ -118,7 +150,9 @@ def test_lookalikes_break_the_score_gate():
 def test_cli_prints_summary_and_curve(capsys):
     assert un.main(["--draws", "1"]) == 0
     out = capsys.readouterr().out
-    assert out.count("| kept |") == out.count("| removed |") == 3
+    assert out.count("| kept |") == out.count("| removed |") == 4
+    assert "Hybrid RRF / TF-IDF gate" in out
+    assert "Correct, answerable | Wrong, answerable | Refused, unanswerable" in out
     assert un.main(["--draws", "1", "--curve", "tfidf", "--thresholds", "0,2"]) == 0
     out = capsys.readouterr().out
     assert "| 0 | 1.000 | 0.000 |" in out and "| 2 | 0.000 | 1.000 | 0.000 |" in out
