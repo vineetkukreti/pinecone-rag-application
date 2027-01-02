@@ -82,7 +82,9 @@ def _retrieve_context(question: str) -> _RetrievalResult:
         chunk_text = metadata.get("chunk_text", "")
         doc_name = metadata.get("document_name", "Unknown")
         chunk_index = metadata.get("chunk_index", 0)
-        score = match["score"]
+        # Prefer the cross-encoder score: it is what decided this ordering.
+        # Fall back to the Pinecone cosine score if reranking did not run.
+        score = match.get("rerank_score", match["score"])
 
         sources.append(SourceReference(
             document_name=doc_name,
