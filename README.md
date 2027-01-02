@@ -348,20 +348,24 @@ The app refuses to answer when no chunk scores at least `score_threshold`. This 
 There are two conditions: the city's "Annex Point" look-alike document stays in the index, or it is removed too.
 
 ```bash
-python -m rag_eval.unanswerable                # summary table
+python -m rag_eval.unanswerable --draws 20 --k 3
 python -m rag_eval.unanswerable --curve tfidf  # threshold sweep
 ```
 
-Hard corpus, k=3, mean over 10 random choices of removed cities. The threshold is tuned on half the cities, and every rate comes from the other half. AUROC is the chance that an answerable question's top score beats an unanswerable one's (0.5 = no signal).
+Hard corpus, k=3, mean over 20 seeded choices of removed cities. Each draw tunes a threshold separately for each method on half the cities and reports outcomes on the other half. Each group of outcome columns uses all held-out questions of that class as its denominator.
 
-| Retriever | Look-alike | AUROC | False answers, no gate | False answers, tuned gate | False refusals, tuned gate |
-|---|---|---|---|---|---|
-| BM25 | removed | 1.000 | 0.000 | 0.000 | 0.000 |
-| TF-IDF cosine | removed | 1.000 | 0.000 | 0.000 | 0.000 |
-| Hybrid RRF | removed | 0.999 | 0.000 | 0.000 | 0.000 |
-| BM25 | kept | 0.400 | 1.000 | 0.615 | 0.060 |
-| TF-IDF cosine | kept | 0.769 | 1.000 | 0.275 | 0.010 |
-| Hybrid RRF | kept | 0.450 | 1.000 | 1.000 | 0.000 |
+| Retriever | Look-alike | Answerable correct | Answerable wrong | Answerable refused | Unanswerable wrong | Unanswerable refused |
+|---|---|---|---|---|---|---|
+| BM25 | removed | 0.362 | 0.638 | 0.000 | 0.000 | 1.000 |
+| TF-IDF cosine | removed | 0.397 | 0.603 | 0.000 | 0.000 | 1.000 |
+| Hybrid RRF | removed | 0.362 | 0.638 | 0.000 | 0.000 | 1.000 |
+| Hybrid RRF / TF-IDF gate | removed | 0.362 | 0.638 | 0.000 | 0.000 | 1.000 |
+| BM25 | kept | 0.362 | 0.568 | 0.070 | 0.595 | 0.405 |
+| TF-IDF cosine | kept | 0.378 | 0.602 | 0.020 | 0.223 | 0.778 |
+| Hybrid RRF | kept | 0.397 | 0.603 | 0.000 | 1.000 | 0.000 |
+| Hybrid RRF / TF-IDF gate | kept | 0.378 | 0.602 | 0.020 | 0.223 | 0.778 |
+
+The hybrid variant takes the top three RRF hits, filters each by its own TF-IDF cosine similarity, and passes the survivors to the reader in fused order. The CLI also reports the ungated false answer rate and AUROC, the probability that the best gate score among an answerable question’s hits beats that of an unanswerable question, with ties counting half.
 
 Threshold sweep for TF-IDF cosine with look-alikes kept (all cities, 10 draws pooled):
 
@@ -380,7 +384,7 @@ Threshold sweep for TF-IDF cosine with look-alikes kept (all cities, 10 draws po
 How to read these results:
 - A score gate looks perfect until the index holds a similar document. With one look-alike per city, no tuned gate removes all the false answers. Test refusal with look-alikes present.
 - For BM25, unanswerable questions tend to score *higher* than answerable ones. Deleting the gold document makes the city's name rarer, which raises its IDF weight and so the look-alike's score.
-- Fused RRF scores cannot drive this gate here. They depend only on rank, so the top hit scores about the same whether or not it is relevant. To gate a hybrid retriever, use an underlying score or a reranker score.
+- Fused RRF scores cannot drive this gate here. They depend only on rank, so the top hit scores about the same whether or not it is relevant. With look-alikes kept, gating the same RRF ranking on TF-IDF cosine cuts wrong answers to unanswerable questions from 100% to 22.3%, while correct answers to answerable questions fall from 39.7% to 37.8%. It matches TF-IDF alone on these outcomes.
 - The useful range for TF-IDF is narrow: about 0.62 here, and accuracy collapses by 0.66. A threshold has to be tuned per retriever and per corpus.
 - These thresholds do **not** transfer to production, where `score_threshold = 0.1` applies to OpenAI embedding similarities. That value is still untested and was left unchanged. Testing it needs a paid run with real embeddings.
 - The 1.000 and 0.000 "no gate" rates partly reflect the extractive reader, which answers whenever a sentence shares a word with the question. An LLM told to use only the context may refuse some of these. The questions are also templated, so scores take few distinct values and small differences mean little.

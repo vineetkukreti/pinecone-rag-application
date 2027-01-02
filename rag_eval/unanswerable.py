@@ -53,7 +53,7 @@ class Case:
 
     @property
     def top_score(self) -> float:
-        return self.hits[0][2] if self.hits else 0.0
+        return max((score for _, _, score in self.hits), default=0.0)
 
 
 @dataclass(frozen=True)
@@ -161,10 +161,24 @@ def _hybrid(chunks: dict[str, str]) -> ScoredRetriever:
     return RRFHybridRetriever([BM25Retriever(chunks), TfidfCosineRetriever(chunks)])
 
 
+class HybridTfidfGate(ScoredRetriever):
+    """Return the top fused hits in rank order with per-chunk cosine scores."""
+
+    def __init__(self, chunks: dict[str, str]) -> None:
+        self.tfidf = TfidfCosineRetriever(chunks)
+        self.hybrid = RRFHybridRetriever([BM25Retriever(chunks), self.tfidf])
+
+    def search(self, query: str, k: int) -> list[ScoredHit]:
+        ranked = self.hybrid.search(query, k)
+        scores = {cid: score for cid, _, score in self.tfidf.search(query, len(self.tfidf.ids))}
+        return [(cid, text, scores.get(cid, 0.0)) for cid, text, _ in ranked]
+
+
 RETRIEVERS: dict[str, tuple[str, Callable[[dict[str, str]], ScoredRetriever]]] = {
     "bm25": ("BM25", BM25Retriever),
     "tfidf": ("TF-IDF cosine", TfidfCosineRetriever),
     "hybrid": ("Hybrid RRF", _hybrid),
+    "hybrid-tfidf": ("Hybrid RRF / TF-IDF gate", HybridTfidfGate),
 }
 
 
@@ -182,8 +196,8 @@ def summary_table(draws: int, k: int) -> str:
     cities and all rates come from the other half."""
     lines = [
         "| Retriever | Look-alike | AUROC | False answers, no gate | False answers, tuned gate "
-        "| False refusals, tuned gate |",
-        "|---|---|---|---|---|---|",
+        "| Refused, answerable | Correct, answerable | Wrong, answerable | Refused, unanswerable |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for keep in (False, True):
         for name, (label, _) in RETRIEVERS.items():
@@ -196,6 +210,9 @@ def summary_table(draws: int, k: int) -> str:
                     evaluate_gate(held_out, 0.0).false_answer_rate,
                     gated.false_answer_rate,
                     gated.false_refusal_rate,
+                    gated.answer_accuracy,
+                    max(0.0, 1 - (gated.false_refusal_rate + gated.answer_accuracy)),
+                    1 - gated.false_answer_rate,
                 ))
             means = [sum(col) / len(rows) for col in zip(*rows)]
             cells = " | ".join(f"{m:.3f}" for m in means)
